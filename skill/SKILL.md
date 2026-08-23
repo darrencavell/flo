@@ -103,7 +103,7 @@ This workflow is only worth its token cost if reading stays bounded. In order:
 
 ```bash
 WF=~/Documents/workflow
-TS=$(date +%Y-%m-%dT%H-%M%z)                    # 2026-08-21T15-42+0700  — log filenames
+TS=$(date -u +%Y%m%dT%H%M%SZ)                    # 20260821T084200Z — log filenames, UTC
 DATE=$(date +%Y-%m-%d)                          # 2026-08-21             — #### headings
 TIME=$(date '+%I:%M %p %Z')             # 03:42 PM GMT+7   — ##### headings
 HASH=$(grep -v '^- status:' requirements.md | shasum -a 256 | cut -c1-12)
@@ -318,6 +318,7 @@ With an external source, add: `- source: <url> · as-of: <DATE> · hash: <hash>`
 
 ```markdown
 ---
+local: 2026-08-21 03:42 PM GMT+7
 skill-version: 0.1.0
 requirements: [R2, R3]
 requirements-hash: <hash>

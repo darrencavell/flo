@@ -1,40 +1,42 @@
 #!/usr/bin/env python3
 """Append the human's turns from the Claude Code session transcript into requirements.md.
 
-Deterministic by design: reads the record rather than relying on anyone remembering. Safe to run
-repeatedly — a state file tracks the last captured timestamp, so nothing is duplicated.
+Deterministic by design: reads the session record rather than relying on anyone remembering.
+Idempotent — a state file tracks the last captured timestamp, so nothing is duplicated.
 
   flo-capture [unit-dir]                 capture new turns
-  flo-capture --target R1 [unit-dir]     aim subsequent capture at R1, then capture
+  flo-capture --target R1 [unit-dir]     aim capture at R1, reopen it, scaffold a block
 
-Exits 0 and does nothing when there is no unit, no transcript, or nothing new. Never fails a hook.
+INSERT-ONLY BY DESIGN. Entries always arrive newest, and newest goes on top, so the insertion point
+is always deterministic and existing content is never re-rendered. An earlier version parsed the
+whole requirement and rebuilt it, which silently dropped text between a #### date and its first
+##### time. Inserting cannot lose what it never touches.
+
+Exits 0 and does nothing when there is no unit, no transcript, or nothing new — it runs from a
+Stop hook and must never break a session.
 """
 import json, os, re, sys, datetime, pathlib
 
 WF = pathlib.Path.home() / "Documents/flo/workflows"
-TZ = datetime.timezone(datetime.timedelta(hours=7))
 PROJECTS = pathlib.Path.home() / ".claude/projects"
+TZ = datetime.timezone(datetime.timedelta(hours=7))
 
 
-def find_unit(start: pathlib.Path):
+def find_unit(start):
     for p in [start, *start.parents]:
         if p.parent == WF and (p / "requirements.md").exists():
             return p
     return None
 
 
-def transcripts_for(cwd: pathlib.Path):
+def transcripts_for(cwd):
     """Claude Code encodes the cwd into the project dir name: every non-alphanumeric char -> '-'.
-    Note the dot in a username is encoded too (alice.smith -> alice-smith), which a naive
-    '/'->'-' rule gets wrong."""
-    enc = re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
-    d = PROJECTS / enc
-    if not d.is_dir():
-        return []
-    return sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+    The dot in a username is encoded too (alice.smith -> alice-smith)."""
+    d = PROJECTS / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    return sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime) if d.is_dir() else []
 
 
-def human_events(path: pathlib.Path, since: str):
+def human_events(path, since):
     out = []
     with open(path, errors="replace") as fh:
         for line in fh:
@@ -46,9 +48,8 @@ def human_events(path: pathlib.Path, since: str):
             if not ts or ts <= since:
                 continue
             msg = d.get("message") or {}
-            content = msg.get("content")
-            blocks = content if isinstance(content, list) else (
-                [{"type": "text", "text": content}] if isinstance(content, str) else [])
+            c = msg.get("content")
+            blocks = c if isinstance(c, list) else ([{"type": "text", "text": c}] if isinstance(c, str) else [])
             for b in blocks:
                 if not isinstance(b, dict):
                     continue
@@ -56,119 +57,98 @@ def human_events(path: pathlib.Path, since: str):
                     t = (b.get("text") or "").strip()
                     if not t or t.startswith("<") or "system-reminder" in t[:200]:
                         continue
-                    if "ARGUMENTS:" in t:            # the skill's own injected payload
+                    if "ARGUMENTS:" in t:
                         arg = t.split("ARGUMENTS:")[-1].strip()
                         if arg:
                             out.append((ts, "command", arg))
                     else:
                         out.append((ts, "said", t))
                 elif b.get("type") == "tool_result":
-                    c = b.get("content")
-                    txt = c if isinstance(c, str) else "".join(
-                        x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
+                    cc = b.get("content")
+                    txt = cc if isinstance(cc, str) else "".join(
+                        x.get("text", "") for x in cc if isinstance(x, dict)) if isinstance(cc, list) else ""
                     if "The user answered:" in txt:
                         for q, a in re.findall(r'"([^"]+)"="([^"]*)"', txt):
                             out.append((ts, "answered", f"{a}\n\n(asked: {q})"))
     return out
 
 
-def assert_no_loss(before: str, after: str):
-    """Refuse to write if any non-blank line of the original is missing from the result.
+def section(text, rid):
+    """The span of one requirement, from its ### line to the next one (or EOF)."""
+    return re.search(rf'^### {rid} · .*?(?=^### R|\Z)', text, re.M | re.S)
 
-    This script rewrites a file the human owns. Reordering is fine; losing a line is not, and a
-    parser bug once did exactly that. Cheap to check, and it turns silent corruption into a refusal.
+
+def ids_in(text):
+    return re.findall(r'^### (R\d+) ·', text, re.M)
+
+
+def insert_entry(text, rid, date, label, body):
+    """Insert one timestamped entry at the top of its date, creating the date heading if needed.
+
+    Pure insertion: every existing character is preserved, only new text is spliced in.
     """
-    missing = [l.strip() for l in before.splitlines()
-               if l.strip() and l.strip() not in after]
-    if missing:
-        raise RuntimeError(
-            f"refusing to write — {len(missing)} line(s) would be lost, first: {missing[0][:80]!r}")
+    m = section(text, rid)
+    seg = m.group(0).rstrip("\n")
+    entry = f"##### {label}\n{body}".rstrip()
+    dh = f"#### {date}"
+    at = re.search(rf'^{re.escape(dh)}\s*$', seg, re.M)
+    if at:                                   # existing date -> newest time goes right below it
+        cut = at.end()
+        seg = seg[:cut] + "\n\n" + entry + seg[cut:]
+    else:                                    # new date -> above any older date, below the body
+        first = re.search(r'^#### \d{4}-\d{2}-\d{2}\s*$', seg, re.M)
+        cut = first.start() if first else len(seg) + 1
+        seg = seg[:cut].rstrip("\n") + "\n\n" + dh + "\n\n" + entry + "\n\n" + seg[cut:].lstrip("\n")
+    seg = seg.rstrip("\n") + "\n"
+    out = text[:m.start()] + seg + "\n" + text[m.end():]
+    lost = [l.strip() for l in m.group(0).splitlines() if l.strip() and l.strip() not in out]
+    if lost:
+        raise RuntimeError(f"refusing to write — would lose {len(lost)} line(s): {lost[0][:70]!r}")
+    return out
 
 
-def ids_in(req_text: str):
-    return re.findall(r'^### (R\d+) ·', req_text, re.M)
+def reopen(text, rid):
+    """A revised requirement is active again. `done` is not terminal."""
+    m = section(text, rid)
+    seg, today = m.group(0), datetime.datetime.now(TZ).strftime("%Y-%m-%d")
+    new = re.sub(r'^- status: \w+', '- status: active', seg, count=1, flags=re.M)
+    new = re.sub(r'· updated: \d{4}-\d{2}-\d{2}', f'· updated: {today}', new, count=1)
+    return text[:m.start()] + new + text[m.end():], ('- status: active' in new and new != seg)
 
 
-def target_heading(unit: pathlib.Path, req_text: str):
-    """Resolve where captured turns land, most explicit first.
-
-    1. an aim the human set with `--target` (from `/flo revise R1`) — no guessing
-    2. the single `active` requirement, if there is exactly one
-    3. nothing: an `Unfiled` block, because guessing writes fiction into a scope file
-    """
-    aim = unit / ".capture-target"
-    if aim.exists():
-        rid = aim.read_text().strip().upper()
-        if rid in ids_in(req_text):
-            return rid
-        aim.unlink()                      # stale (requirement renumbered or removed)
-    active = re.findall(r'^### (R\d+) · .*\n- status: active', req_text, re.M)
-    return active[0] if len(active) == 1 else None
-
-
-def parse_blocks(section: str):
-    """Split a requirement into (head, {date: {time: body}}, {date: preamble}).
-
-    `preamble` is text sitting under a #### date before its first ##### time. Dropping it silently
-    lost user content once — hence it is captured explicitly and re-emitted verbatim.
-    """
-    parts = re.split(r'^#### (\d{4}-\d{2}-\d{2})\s*$', section, flags=re.M)
-    head, dates, pre = parts[0].rstrip(), {}, {}
-    for i in range(1, len(parts), 2):
-        d, rest = parts[i], parts[i + 1]
-        chunks = re.split(r'^##### (.+?)\s*$', rest, flags=re.M)
-        if chunks[0].strip():
-            pre[d] = chunks[0].strip()
-        for j in range(1, len(chunks), 2):
-            dates.setdefault(d, {})[chunks[j].strip()] = chunks[j + 1].strip()
-        dates.setdefault(d, {})
-    return head, dates, pre
-
-
-def render_blocks(head: str, dates: dict, pre: dict = None):
-    """Newest first at both levels — dates descending, times descending within a date."""
-    def tkey(t):
-        m = re.match(r'(\d{1,2}):(\d{2})\s*(AM|PM)', t, re.I)
-        if not m:
-            return (0, 0)
-        h, mi, ap = int(m.group(1)) % 12, int(m.group(2)), m.group(3).upper()
-        return (h + (12 if ap == "PM" else 0), mi)
-    pre = pre or {}
-    out = [head]
-    for d in sorted(dates, reverse=True):
-        out.append(f"\n\n#### {d}")
-        if pre.get(d):
-            out.append(f"\n\n{pre[d]}")
-        for t in sorted(dates[d], key=tkey, reverse=True):
-            out.append(f"\n\n##### {t}\n{dates[d][t]}")
-    return "".join(out) + "\n"
-
-
-def set_target(unit: pathlib.Path, rid: str):
-    req = (unit / "requirements.md").read_text()
+def set_target(unit, rid):
+    req_path = unit / "requirements.md"
+    text = req_path.read_text()
     rid = rid.upper()
-    if rid not in ids_in(req):
-        print(f"flo-capture: no such requirement {rid}. Present: {', '.join(ids_in(req)) or 'none'}",
+    if rid not in ids_in(text):
+        print(f"flo-capture: no such requirement {rid}. Present: {', '.join(ids_in(text)) or 'none'}",
               file=sys.stderr)
         return 1
     (unit / ".capture-target").write_text(rid)
 
-    # Scaffold an empty timestamped block so there is somewhere to write by hand — images, links,
-    # pasted notes. New date gets a new #### heading; same date just gains a ##### time.
+    text, flipped = reopen(text, rid)
     now = datetime.datetime.now(TZ)
-    d, t = now.strftime("%Y-%m-%d"), now.strftime("%I:%M %p GMT+7")
-    m = re.search(rf'^### {rid} · .*?(?=^### R|\Z)', req, re.M | re.S)
-    head, dates, pre = parse_blocks(m.group(0))
-    fresh = d not in dates
-    if t not in dates.get(d, {}):
-        dates.setdefault(d, {})[t] = ""
-    rendered = render_blocks(head, dates, pre)
-    assert_no_loss(m.group(0), rendered)
-    (unit / "requirements.md").write_text(req[:m.start()] + rendered + "\n" + req[m.end():])
+    date, label = now.strftime("%Y-%m-%d"), now.strftime("%I:%M %p GMT+7")
+    fresh = not re.search(rf'^#### {date}\s*$', section(text, rid).group(0), re.M)
+    text = insert_entry(text, rid, date, label, "")
+    req_path.write_text(text)
 
-    print(f"flo-capture: capturing into {rid} — "
-          f"{'new date heading ' + d + ', ' if fresh else ''}block ready at {t}")
+    print(f"flo-capture: capturing into {rid}"
+          + (" — reopened to active" if flipped else "")
+          + (f" — new date {date}" if fresh else "")
+          + f" — block ready at {label}")
     return 0
+
+
+def resolve_target(unit, text):
+    aim = unit / ".capture-target"
+    if aim.exists():
+        rid = aim.read_text().strip().upper()
+        if rid in ids_in(text):
+            return rid
+        aim.unlink()
+    active = re.findall(r'^### (R\d+) · .*\n- status: active', text, re.M)
+    return active[0] if len(active) == 1 else None
 
 
 def main():
@@ -176,17 +156,18 @@ def main():
     aim = None
     if args and args[0] == "--target":
         if len(args) < 2:
-            print("flo-capture: --target needs a requirement id", file=sys.stderr); return 1
+            print("flo-capture: --target needs a requirement id", file=sys.stderr)
+            return 1
         aim, args = args[1], args[2:]
     start = pathlib.Path(args[0]).resolve() if args else pathlib.Path.cwd()
     unit = find_unit(start)
     if not unit:
         return 0
-    if aim and set_target(unit, aim):
-        return 1
+    if aim:
+        return set_target(unit, aim)
+
     state = unit / ".capture-state"
     since = state.read_text().strip() if state.exists() else ""
-
     events = []
     for t in transcripts_for(start if start.is_dir() else start.parent):
         events += human_events(t, since)
@@ -194,44 +175,29 @@ def main():
         return 0
     events.sort()
 
-    req = unit / "requirements.md"
-    text = req.read_text()
-    rid = target_heading(unit, text)
+    req_path = unit / "requirements.md"
+    text = req_path.read_text()
+    rid = resolve_target(unit, text)
+    if not rid:
+        print("flo-capture: no target set and no single active requirement — "
+              "run `flo-capture --target R<n>` first; nothing written.", file=sys.stderr)
+        return 0
 
-    new = {}
     for ts, kind, body in events:
         dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(TZ)
-        d = dt.strftime("%Y-%m-%d")
-        label = {"command": " — command", "said": "", "answered": " — answer"}[kind]
-        t = dt.strftime("%I:%M %p GMT+7") + label
-        quoted = "\n".join("> " + l for l in body.splitlines())
-        # same timestamp twice in one turn: keep both rather than silently dropping one
-        while t in new.get(d, {}):
-            t += " "
-        new.setdefault(d, {})[t] = quoted
-
-    if rid:
-        m = re.search(rf'^### {rid} · .*?(?=^### R|\Z)', text, re.M | re.S)
-        head, dates, pre = parse_blocks(m.group(0))
-        for d, times in new.items():
-            dates.setdefault(d, {}).update(times)
-        rendered = render_blocks(head, dates, pre)
-        assert_no_loss(m.group(0), rendered)
-        text = text[:m.start()] + rendered + "\n" + text[m.end():]
-    else:
-        text = text.rstrip() + "\n\n### Unfiled — captured input, not yet assigned to a requirement\n" \
-               + render_blocks("", new)
-
-    req.write_text(text)
+        label = dt.strftime("%I:%M %p GMT+7") + {"command": " — command", "said": "",
+                                                       "answered": " — answer"}[kind]
+        text = insert_entry(text, rid, dt.strftime("%Y-%m-%d"), label,
+                            "\n".join("> " + l for l in body.splitlines()))
+    req_path.write_text(text)
     state.write_text(events[-1][0])
-    print(f"flo-capture: {len(events)} turn(s) -> {req.relative_to(pathlib.Path.home())}"
-          f"{' under ' + rid if rid else ' (unfiled)'}")
+    print(f"flo-capture: {len(events)} turn(s) -> {rid}")
     return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as e:            # a hook must never break the session
+    except Exception as e:
         print(f"flo-capture: skipped ({e})", file=sys.stderr)
         sys.exit(0)
