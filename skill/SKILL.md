@@ -40,7 +40,18 @@ every cut is recorded there with its reason, so do not reintroduce something it 
    link to the source system instead. A ticket file is a pointer, not a copy.
 7. **Never store external documents.** Record url + `as-of` + `hash`. Link, never copy.
 8. **Stop rather than guess.** Every gate needs a human. If you cannot reach one, stop.
-9. **Record what the human said, verbatim, before acting on it.** Every question you ask and the
+9. **Record what the human said, verbatim, before acting on it — and file it by durability.**
+
+   | What they said | Goes to | Test |
+   |---|---|---|
+   | changed *what must be true* | `requirements.md`, as a revision under that `R` | would a future iteration build the wrong thing without it? |
+   | a fact about the world that outlives this unit | `context.md`, dated entry | is it still true on a different ticket? |
+   | chose between implementations, corrected you, or was operational | the current log only | is it only meaningful inside this iteration? |
+
+   Quote them with `>` so authorship stays visible; your interpretation goes underneath, never
+   inside the quote. When in doubt file it in the log — a log entry is cheap, a fabricated
+   requirement is not.
+ Every question you ask and the
    answer you get goes into the current log under `## Execution` as a timestamped Q/A pair, in their
    words, not your paraphrase. A decision the log cannot explain is a decision iteration nine cannot
    trust. If the answer changed *what must be true* rather than *how to build it*, also add a
