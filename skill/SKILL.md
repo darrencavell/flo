@@ -1,19 +1,19 @@
 ---
-name: workflow
+name: flo
 version: 0.1.0
-description: "Ticket workflow — scaffold a ticket, add or revise requirements, review a plan, execute it, commit notes. Use whenever the user says /workflow, names a ticket id like PROJ-1234 or OPS-1203 and asks to start/open/scaffold/adopt it, asks to add or change a requirement, asks what the plan is or to review/verify before proceeding, asks to execute or carry out the plan, says the result is not what they wanted, asks to sync a branch with master as tracked work, or asks to record context or commit workflow notes. Also use when the working directory is inside ~/Documents/workflows/. Tracks context.md, requirements.md and iteration logs per ticket."
+description: "Ticket workflow — scaffold a ticket, add or revise requirements, review a plan, execute it, commit notes. Use whenever the user says /flo, names a ticket id like PROJ-1234 or OPS-1203 and asks to start/open/scaffold/adopt it, asks to add or change a requirement, asks what the plan is or to review/verify before proceeding, asks to execute or carry out the plan, says the result is not what they wanted, asks to sync a branch with master as tracked work, or asks to record context or commit workflow notes. Also use when the working directory is inside ~/Documents/flo/workflows/. Tracks context.md, requirements.md and iteration logs per ticket."
 ---
 
 # workflow
 
-Design rationale: `~/Documents/workflows/DESIGN.md`. Read it when a decision here seems arbitrary —
+Design rationale: `~/Documents/flo/workflows/DESIGN.md`. Read it when a decision here seems arbitrary —
 every cut is recorded there with its reason, so do not reintroduce something it lists as a non-goal.
 
 ## Where things live
 
 ```
-~/Documents/workflows/              WF, a git repo, local only, never pushed
-    _repos/<slug>.md                repo registry — paths, checks, bootstrap
+~/Documents/flo/workflows/              WF, a git repo, local only, never pushed
+    repos/<slug>.md                repo registry — paths, checks, bootstrap
     <TICKET-ID>/
         context.md                 USER-OWNED
         requirements.md            USER-OWNED
@@ -96,7 +96,7 @@ or `commit`, it is that subcommand. Anything else is a **unit id** — either a 
 
 ---
 
-## `/workflow <UNIT>` — a ticket id or a slug
+## `/flo <UNIT>` — a ticket id or a slug
 
 1. If `$WF/<TICKET>/` exists, report its state and stop: requirement counts by status from
    the index, the newest log, and whether its hash still matches.
@@ -113,7 +113,7 @@ or `commit`, it is that subcommand. Anything else is a **unit id** — either a 
 4. Commit: `git -C $WF add <UNIT> && git commit -m "scaffold <UNIT>"`
 5. Tell the user which files to fill in.
 
-## `/workflow requirement [summary]`
+## `/flo requirement [summary]`
 
 1. `grep -n '^### R' requirements.md` for the index. **Do not read the file.**
 2. If a headline looks close to `[summary]`, show it and ask: new scope, or a revision of that one?
@@ -126,7 +126,7 @@ or `commit`, it is that subcommand. Anything else is a **unit id** — either a 
 6. Commit `requirements.md` with a plain description: `add R7 <summary>`
 7. Tell the user the block is ready for their body.
 
-## `/workflow review`
+## `/flo review`
 
 Writes a log. Changes nothing else. Never executes.
 
@@ -148,7 +148,7 @@ Writes a log. Changes nothing else. Never executes.
 6. Present readiness and plan. **Stop.** The user typing `execute` is the approval — there is no
    approve step and no status to set.
 
-## `/workflow execute`
+## `/flo execute`
 
 1. Newest log in `logs/`. Refuse if there is none — nothing may run without a review.
 2. Recompute `$HASH`. **If it differs from the log's `requirements-hash`, stop** and tell the user to
@@ -167,7 +167,7 @@ Writes a log. Changes nothing else. Never executes.
 A hold at any point: apply the rollback ref, set `outcome: abandoned`, **keep every finding.** An
 abandoned iteration is a record, not a deletion.
 
-## `/workflow revise`
+## `/flo revise`
 
 For a result that missed, or standing work coming due.
 
@@ -179,7 +179,7 @@ For a result that missed, or standing work coming due.
 4. Commit: `revise R2 <short note>`
 5. The hash has changed, so the next step is `review`. Say so.
 
-## `/workflow commit [message]`
+## `/flo commit [message]`
 
 Commits the user's hand edits to `context.md` / `requirements.md` with `[message]` **verbatim**.
 No type vocabulary — DESIGN.md records that two were tried and both cut. If no message is given,
@@ -216,7 +216,7 @@ API shapes, feature flags, environments.
 ```markdown
 # Requirements — <TICKET>
 
-<!-- Newest first. /workflow requirement prepends here. Status is edited in place; the date heading
+<!-- Newest first. /flo requirement prepends here. Status is edited in place; the date heading
      is when the requirement was added. Bodies are yours — links, images, examples. -->
 
 ### R1 · <headline: one checkable statement>

@@ -3,7 +3,7 @@ description: Human-in-the-loop iteration framework for tickets (scaffold, requir
 argument-hint: <TICKET-ID> | requirement [summary] | review | execute | revise | commit [message]
 ---
 
-Invoke the `workflow` skill via the Skill tool, passing this argument string verbatim:
+Invoke the `flo` skill via the Skill tool, passing this argument string verbatim:
 
 $ARGUMENTS
 

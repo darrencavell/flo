@@ -3,7 +3,7 @@
 **Status:** design, awaiting review
 **Created:** 2026-08-21
 **First instance:** `PROJ-1987` — measured data now lives in
-`_repos/dashboard-web.md`
+`repos/dashboard-web.md`
 
 ## Purpose
 
@@ -18,8 +18,8 @@ registry; facts about a piece of work live in its ticket folder.
 
 | Layer | Lives in | Holds | Knows about |
 |---|---|---|---|
-| **Framework** | `~/.claude/skills/workflow/`, this document | the loop, the commands, the file formats | nothing about any repo |
-| **Repo registry** | `_repos/<slug>.md` | checkout path, upstream, check commands, bootstrap | one repository |
+| **Framework** | `~/.claude/skills/flo/`, this document | the loop, the commands, the file formats | nothing about any repo |
+| **Repo registry** | `repos/<slug>.md` | checkout path, upstream, check commands, bootstrap | one repository |
 | **Ticket** | `<TICKET>/` | context, requirements, iteration logs | one piece of work, across one or more repos |
 
 A ticket references repos by slug. A command reads all three layers and writes only to the ticket.
@@ -27,11 +27,11 @@ A ticket references repos by slug. A command reads all three layers and writes o
 ## Layout
 
 ```
-~/Documents/workflows/                 the repo — several units in flight at once
-    _skill/SKILL.md                    the procedure  -> ~/.claude/skills/workflow
-    _command/workflow.md               the slash command (CLI only)
-    _repos/<slug>.md                   repo registry
-    _install.sh
+~/Documents/flo/workflows/                 the repo — several units in flight at once
+    skill/SKILL.md                    the procedure  -> ~/.claude/skills/flo
+    command/flo.md               the slash command (CLI only)
+    repos/<slug>.md                   repo registry
+    install.sh
     DESIGN.md  README.md
 
     PROJ-1876/                      a unit — ticket, incident, research, brainstorm
@@ -69,7 +69,7 @@ source, I do not fix it — `review` reports it and you decide whether to `revis
 clearer headline in the log for you to accept or ignore, never edit one silently.
 
 A disagreement between us therefore shows up as two files that differ, rather than being resolved by
-whoever wrote last. The headline passed to `/workflow requirement` is written verbatim.
+whoever wrote last. The headline passed to `/flo requirement` is written verbatim.
 
 **One exception, for adoption: I may draft into an empty file; I may never rewrite a non-empty one.**
 When a ticket is adopted there is no prose of yours to damage, so the rule survives intact from the
@@ -129,7 +129,7 @@ rather than a new id each time:
 
 ```
 R3 · Keep branch current with master    status: done     <- resting, out of scope
-    /workflow revise "sync with master" status: active   <- reopened, now in scope
+    /flo revise "sync with master" status: active   <- reopened, now in scope
     review -> execute                   status: done     <- resting again
 ```
 
@@ -138,9 +138,9 @@ rules: a standing requirement is simply out of scope until you reopen it.
 
 ## Commands
 
-One skill at `~/.claude/skills/workflow/SKILL.md`, dispatching on the first argument.
+One skill at `~/.claude/skills/flo/SKILL.md`, dispatching on the first argument.
 
-### `/workflow <TICKET>`
+### `/flo <TICKET>`
 Scaffolds the ticket folder, or opens an existing one. An argument matching
 `^[A-Z][A-Z0-9]+-[0-9]+$` is a ticket id; anything else is a subcommand, so the two never collide.
 
@@ -157,7 +157,7 @@ refuses to plan against them until you confirm each one.** Inferred requirements
 authoritative while being nobody's decision; without that refusal I would build against scope I
 invented and then cite it as yours.
 
-### `/workflow requirement [summary]`
+### `/flo requirement [summary]`
 Prepends a requirement block: next id, your summary as the headline verbatim, `status: proposed`,
 today's date and time headings. Then stops — the body is yours, and takes links, urls, pasted
 images, whatever the requirement needs.
@@ -172,7 +172,7 @@ never rejects your edit.
 Normalising rewrites a file you own, so it commits its own result — a bad normalise is recoverable
 with `git revert`, not just detectable.
 
-### `/workflow review`
+### `/flo review`
 Lays out what it has and what it plans to do. Writes a log; changes nothing else.
 
 Reports readiness first — requirements with no headline, statements too vague to check, pairs that
@@ -185,7 +185,7 @@ Runs when only requirements changed, when only context changed, or both.
 Writes `logs/<ISO-timestamp>.md` with the findings, the plan, the requirement ids, the repos and
 their order if dependent, and a `requirements-hash` of the file as it stood.
 
-### `/workflow execute`
+### `/flo execute`
 Carries out the newest log's plan. **Invoking it is the agreement** — there is no separate approval
 step and no status to keep in sync; the command you type is the decision.
 
@@ -204,7 +204,7 @@ outward-facing and get their own explicit yes.
 Requirements it delivered move to `done`. Anything it could not finish stays `active` for the next
 pass, so a half-successful iteration needs no ceremony.
 
-### `/workflow commit [message]`
+### `/flo commit [message]`
 Commits your hand edits to `context.md` and `requirements.md`, with the message you supply verbatim.
 Editing these files directly is a premise of the design, so those changes need a home that no command
 would otherwise give them.
@@ -221,7 +221,7 @@ unrelated edits sitting alongside them.
 **Local only, no remote.** This folder accumulates branch names, collaborator names and internal
 document links.
 
-### `/workflow revise`
+### `/flo revise`
 For when the result does not meet expectation, or when standing work comes due. Adds a timestamped
 heading inside the relevant requirement's own section, where you write what is wrong or what you now
 want. Reopens a `done` requirement to `active`.
@@ -235,22 +235,22 @@ Changes the hash, so the next step is `review`.
 ## The loop
 
 ```
-/workflow PROJ-1987            create the ticket
+/flo PROJ-1987            create the ticket
         |
-/workflow requirement [summary]   new scope; you write the body
+/flo requirement [summary]   new scope; you write the body
         |
-/workflow review                  readiness + plan for everything not done      <--+
+/flo review                  readiness + plan for everything not done      <--+
         |                                                                          |
-/workflow execute                 agreement; judgement calls, checks, commit       |
+/flo execute                 agreement; judgement calls, checks, commit       |
         |                         requirements -> active -> done                   |
         |                                                                          |
-        +--- not satisfied, or standing work due? --> /workflow revise ------------+
+        +--- not satisfied, or standing work due? --> /flo revise ------------+
                                                       (reopens, changes the hash)
 ```
 
 Nothing advances without you typing the next command. A command that cannot reach a human stops.
 
-Every command commits its own writes as it goes; `/workflow commit` picks up your hand edits. Undo
+Every command commits its own writes as it goes; `/flo commit` picks up your hand edits. Undo
 at any point is `git` on this folder, which is why nothing here needs a bespoke backup.
 
 ### Rollback
@@ -274,7 +274,7 @@ expected to accumulate. Images go in `assets/`.
 This is the file that makes a ticket resumable after a month away, and the one a command reads to
 understand *why* before proposing *what*.
 
-### `requirements.md` — yours, scaffolded and normalised by `/workflow requirement`
+### `requirements.md` — yours, scaffolded and normalised by `/flo requirement`
 Shape and rules as above. External sources are recorded as url, `as-of` and `hash` — **never the
 document body.** Specs run to tens of kilobytes; copying one into a ticket folder does not scale and
 goes stale invisibly. Drift is a hash mismatch, surfaced by `review`.
@@ -320,7 +320,7 @@ on the right branch does not get one. Teardown removes the checkout, keeps the l
 
 ## Repo registry
 
-`_repos/<slug>.md`, one per repository, slug matching the repository's own name:
+`repos/<slug>.md`, one per repository, slug matching the repository's own name:
 
 - **checkout path**, written `~`-relative so it survives a machine change. Repositories live
   under `~/Documents/<repo>`
@@ -359,8 +359,8 @@ return nothing.
 
 ## Phases
 
-**Phase 1 — scaffolding.** `git init` this folder, `/workflow <TICKET>` with its adoption mode,
-`/workflow requirement` and `/workflow commit`, plus the registry entry
+**Phase 1 — scaffolding.** `git init` this folder, `/flo <TICKET>` with its adoption mode,
+`/flo requirement` and `/flo commit`, plus the registry entry
 for `dashboard-web`. Verified by scaffolding
 `PROJ-1987` and you filling in real context and requirements by hand — the scaffold is only right
 if it is comfortable to write into.
@@ -376,7 +376,7 @@ ticket actually used.
 
 ## Non-goals
 
-- **`/workflow approve`.** Cut. Invoking `execute` conveys the agreement; a separate step added a
+- **`/flo approve`.** Cut. Invoking `execute` conveys the agreement; a separate step added a
   state to keep in sync and bought nothing the hash rule and the log timestamps did not already give.
 - **A commit-type vocabulary of any kind.** Tried the conventional-commit list, then a
   content-matched set of seven, and both were a lookup step serving a folder where the commands
@@ -387,14 +387,14 @@ ticket actually used.
   delivery mechanism, applies equally to every file here, and carries no status — so it cannot hold
   the grep index or the state the rest of the design runs on.
 - **A size taxonomy.** Small tickets are short files, not a different mode.
-- **A separate adoption skill.** Adoption is a mode of `/workflow <TICKET>`. A skill per branch of an
+- **A separate adoption skill.** Adoption is a mode of `/flo <TICKET>`. A skill per branch of an
   existing command is how a tool grows fourteen of them.
 - **A public remote.** A *private* remote is supported so a new machine can restore the environment
-  — see `README.md` and `_install.sh`. Ticket files must never contain raw customer data,
+  — see `README.md` and `install.sh`. Ticket files must never contain raw customer data,
   credentials or PII regardless: reference the case id and link to the source system.
 - **A ticket-level done state.** Cut. Requirement statuses answer it.
-- **`/workflow finalize`.** Cut. `execute` completing is done; anything unfinished stays `active`.
-- **`/workflow status`.** Cut. The top of each journal and the newest log already answer it.
+- **`/flo finalize`.** Cut. `execute` completing is done; anything unfinished stays `active`.
+- **`/flo status`.** Cut. The top of each journal and the newest log already answer it.
 - **Iteration types.** A `sync`/`feature`/`fix` enum sounded structured but nothing branched on it.
   The log's one-line title does the only real job it did, which was making history scannable.
 - **A target cadence, or a declared integration strategy field.** Nothing read either. The measured

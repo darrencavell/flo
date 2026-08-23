@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Reapply this workflow environment on a new machine.
-#   git clone <private-remote> ~/Documents/workflow && ~/Documents/workflows/_install.sh
+#   git clone <private-remote> ~/Documents/flo && ~/Documents/flo/workflows/install.sh
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-EXPECTED="$HOME/Documents/workflows"
+EXPECTED="$HOME/Documents/flo"
 
 if [ "$REPO" != "$EXPECTED" ]; then
   echo "error: clone must live at $EXPECTED (found $REPO)."
@@ -26,34 +26,34 @@ link() {
   fi
 }
 
-link "$REPO/_skill"             "$HOME/.claude/skills/workflow"      "skill      (/workflow procedure)"
+link "$REPO/skill"             "$HOME/.claude/skills/flo"      "skill      (/flo procedure)"
 # The command file is COPIED, not symlinked: command discovery may not follow symlinks that
 # point outside ~/.claude, and a 15-line dispatcher is cheap to re-copy. Re-run this script
-# after editing _command/workflow.md.
+# after editing command/flo.md.
 mkdir -p "$HOME/.claude/commands"
-if cmp -s "$REPO/_command/workflow.md" "$HOME/.claude/commands/workflow.md"; then
-  echo "ok    command    (/workflow in the menu) already current"
+if cmp -s "$REPO/command/flo.md" "$HOME/.claude/commands/flo.md"; then
+  echo "ok    command    (/flo in the menu) already current"
 else
-  cp "$REPO/_command/workflow.md" "$HOME/.claude/commands/workflow.md"
-  echo "ok    command    (/workflow in the menu) copied"
+  cp "$REPO/command/flo.md" "$HOME/.claude/commands/flo.md"
+  echo "ok    command    (/flo in the menu) copied"
 fi
 
-mkdir -p "$REPO/repos" "$REPO/tickets"
-echo "ok    _repos/ present"
+mkdir -p "$REPO/repos" "$REPO/workflows" "$REPO/tickets"
+echo "ok    repos/ and workflows/ present"
 
 echo
 echo "Registered repositories:"
 shopt -s nullglob
 found=0
-for f in "$REPO"/_repos/*.md; do
+for f in "$REPO"/repos/*.md; do
   found=1
   slug="$(basename "$f" .md)"
   path="$(grep -m1 'main checkout' "$f" | sed 's/.*`\(.*\)`.*/\1/')"
   expanded="${path/#\~/$HOME}"
-  [ -d "$expanded" ] && echo "  ok      $slug -> $path" || echo "  MISSING $slug -> $path (clone it, or update _repos/$slug.md)"
+  [ -d "$expanded" ] && echo "  ok      $slug -> $path" || echo "  MISSING $slug -> $path (clone it, or update repos/$slug.md)"
 done
-[ "$found" -eq 0 ] && echo "  (none — add one before using /workflow)"
+[ "$found" -eq 0 ] && echo "  (none — add one before using /flo)"
 
 echo
 echo "Done. Ask in plain words: \"open PROJ-1234\", \"add a requirement: ...\""
-echo "(/workflow as a slash command works in the Claude Code CLI; the desktop app routes via the skill.)"
+echo "(/flo as a slash command works in the Claude Code CLI; the desktop app routes via the skill.)"
