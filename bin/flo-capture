@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Append the human's turns from the Claude Code session transcript into requirements.md.
+
+Deterministic by design: reads the record rather than relying on anyone remembering. Safe to run
+repeatedly — a state file tracks the last captured timestamp, so nothing is duplicated.
+
+  flo-capture [unit-dir]     default: nearest unit from $PWD
+
+Exits 0 and does nothing when there is no unit, no transcript, or nothing new. Never fails a hook.
+"""
+import json, os, re, sys, datetime, pathlib
+
+WF = pathlib.Path.home() / "Documents/flo/workflows"
+TZ = datetime.timezone(datetime.timedelta(hours=7))
+PROJECTS = pathlib.Path.home() / ".claude/projects"
+
+
+def find_unit(start: pathlib.Path):
+    for p in [start, *start.parents]:
+        if p.parent == WF and (p / "requirements.md").exists():
+            return p
+    return None
+
+
+def transcripts_for(cwd: pathlib.Path):
+    """Claude Code encodes the cwd into the project dir name: every non-alphanumeric char -> '-'.
+    Note the dot in a username is encoded too (alice.smith -> alice-smith), which a naive
+    '/'->'-' rule gets wrong."""
+    enc = re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    d = PROJECTS / enc
+    if not d.is_dir():
+        return []
+    return sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+
+
+def human_events(path: pathlib.Path, since: str):
+    out = []
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            ts = d.get("timestamp", "")
+            if not ts or ts <= since:
+                continue
+            msg = d.get("message") or {}
+            content = msg.get("content")
+            blocks = content if isinstance(content, list) else (
+                [{"type": "text", "text": content}] if isinstance(content, str) else [])
+            for b in blocks:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and d.get("type") == "user":
+                    t = (b.get("text") or "").strip()
+                    if not t or t.startswith("<") or "system-reminder" in t[:200]:
+                        continue
+                    if "ARGUMENTS:" in t:            # the skill's own injected payload
+                        arg = t.split("ARGUMENTS:")[-1].strip()
+                        if arg:
+                            out.append((ts, "command", arg))
+                    else:
+                        out.append((ts, "said", t))
+                elif b.get("type") == "tool_result":
+                    c = b.get("content")
+                    txt = c if isinstance(c, str) else "".join(
+                        x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
+                    if "The user answered:" in txt:
+                        for q, a in re.findall(r'"([^"]+)"="([^"]*)"', txt):
+                            out.append((ts, "answered", f"{a}\n\n(asked: {q})"))
+    return out
+
+
+def target_heading(req_text: str):
+    """File under the single active requirement; otherwise a clearly-marked holding block."""
+    active = re.findall(r'^### (R\d+) · .*\n- status: active', req_text, re.M)
+    return active[0] if len(active) == 1 else None
+
+
+def main():
+    start = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else pathlib.Path.cwd()
+    unit = find_unit(start)
+    if not unit:
+        return 0
+    state = unit / ".capture-state"
+    since = state.read_text().strip() if state.exists() else ""
+
+    events = []
+    for t in transcripts_for(start if start.is_dir() else start.parent):
+        events += human_events(t, since)
+    if not events:
+        return 0
+    events.sort()
+
+    req = unit / "requirements.md"
+    text = req.read_text()
+    rid = target_heading(text)
+
+    chunks, last_date = [], None
+    for ts, kind, body in events:
+        dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(TZ)
+        d, t = dt.strftime("%Y-%m-%d"), dt.strftime("%I:%M %p GMT+7")
+        if d != last_date:
+            chunks.append(f"\n#### {d}\n")
+            last_date = d
+        quoted = "\n".join("> " + l for l in body.splitlines())
+        label = {"command": "command", "said": "", "answered": "answer"}[kind]
+        chunks.append(f"\n##### {t}{(' — ' + label) if label else ''}\n{quoted}\n")
+
+    block = "".join(chunks)
+    if rid:
+        # append inside that requirement, before the next ### or EOF
+        m = re.search(rf'^### {rid} · .*?(?=^### R|\Z)', text, re.M | re.S)
+        seg = m.group(0).rstrip()
+        text = text[:m.start()] + seg + "\n" + block + "\n" + text[m.end():]
+    else:
+        text = text.rstrip() + "\n\n### Unfiled — captured input, not yet assigned to a requirement\n" + block
+
+    req.write_text(text)
+    state.write_text(events[-1][0])
+    print(f"flo-capture: {len(events)} turn(s) -> {req.relative_to(pathlib.Path.home())}"
+          f"{' under ' + rid if rid else ' (unfiled)'}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:            # a hook must never break the session
+        print(f"flo-capture: skipped ({e})", file=sys.stderr)
+        sys.exit(0)
