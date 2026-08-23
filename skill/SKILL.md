@@ -83,6 +83,16 @@ This workflow is only worth its token cost if reading stays bounded. In order:
    blocks unless the older history is genuinely in question. A long-running requirement accumulates
    many passes; the recent ones carry the live intent.
 3. **Read only the newest log.** Older logs are an archive, opened on demand — never swept.
+   Keep them worth re-reading by writing them short in the first place:
+   - open with a **Summary**: what shipped, what deferred, what was decided, what blocked. Four to
+     six bullets. This is the part a later iteration actually reads.
+   - **never restate unchanged readiness findings** — write "unchanged from `<log>`" and list only
+     what moved.
+   - a check that passed is **one line** (`npm run lint — passed`). Only failures get verbatim
+     output, because only failures get re-read.
+   - when a review is superseded before it runs, **collapse it** to why it was superseded plus the
+     findings worth keeping, and delete the plan. A plan written against requirement text that no
+     longer exists describes work nobody intended.
 4. **Never traverse into `trees/`.** `find . -not -path '*/trees/*'`, `grep --exclude-dir=trees`.
 5. **Delegate bulk retrieval to a cheap subagent.** Fact-gathering that returns a digest — git state,
    upstream diffs, "where is X defined", log archaeology — goes to a **haiku** subagent that reports
