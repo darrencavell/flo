@@ -74,3 +74,7 @@ $WF/bin/flo-capture --target R1                # what `/flo revise R1` runs
 
 Resolve the unit from: an explicit id, else the cwd if inside `workflows/<unit>/`, else the most
 recently modified unit. If two are plausible, ask.
+
+**One command per chat is the intended usage** — all state is on disk, so a fresh session costs only
+this file plus one reference. If the cwd is not inside the unit, say so: capture is keyed on the
+working directory and will silently record into the wrong project otherwise.
