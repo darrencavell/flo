@@ -17,3 +17,22 @@
 
 A hold at any point: apply the rollback ref, set `outcome: abandoned`, **keep every finding.** An
 abandoned iteration is a record, not a deletion.
+
+## Reporting per repo
+
+`execute` ends at a **local commit in each repo it changed** — never a push, never an MR. Multi-repo
+units need no repo selection: report every touched repo in one table, so the next action is obvious
+without inspecting anything.
+
+| repo | branch | commit | ahead of upstream | next |
+|---|---|---|---|---|
+| `<slug>` | `<branch>` | `<sha>` | `<n>` | the exact push command |
+
+Give the literal command per repo, ready to copy:
+
+```bash
+git -C <WF>/workflows/<unit>/trees/<slug> push -u origin <branch>
+```
+
+Push and MR creation stay the human's. State clearly that nothing was pushed, and if repos are
+ordered by dependency, say which must land first.

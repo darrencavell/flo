@@ -1,5 +1,16 @@
 ## `/flo review`
 
+**Scope this narrowly — it is a gate, not a design document.** Answer only: is this ready, what is
+in, what is deferred, which repos and in what order, where will it hurt. **Do not read source to
+design the implementation** — that is `execute`'s job, and doing it twice is what makes the pair
+expensive. If you find yourself opening component files or checking an API's shape, you have left
+review and started executing.
+
+Delegate any fact-finding you do need to a **haiku subagent** returning a digest — "does repo X have
+a registry entry", "how far is the branch behind" — never file contents.
+
+A review that costs more than a few hundred tokens of exploration is doing execute's work.
+
 Writes a log. Changes nothing else. Never executes.
 
 1. Read `context.md` and the requirements that are **not `done`** — those are the scope. Finished
