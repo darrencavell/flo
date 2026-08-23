@@ -1,0 +1,277 @@
+---
+name: workflow
+version: 0.1.0
+description: "Ticket workflow — scaffold a ticket, add or revise requirements, review a plan, execute it, commit notes. Use whenever the user says /workflow, names a ticket id like PROJ-1234 or OPS-1203 and asks to start/open/scaffold/adopt it, asks to add or change a requirement, asks what the plan is or to review/verify before proceeding, asks to execute or carry out the plan, says the result is not what they wanted, asks to sync a branch with master as tracked work, or asks to record context or commit workflow notes. Also use when the working directory is inside ~/Documents/workflows/. Tracks context.md, requirements.md and iteration logs per ticket."
+---
+
+# workflow
+
+Design rationale: `~/Documents/workflows/DESIGN.md`. Read it when a decision here seems arbitrary —
+every cut is recorded there with its reason, so do not reintroduce something it lists as a non-goal.
+
+## Where things live
+
+```
+~/Documents/workflows/              WF, a git repo, local only, never pushed
+    _repos/<slug>.md                repo registry — paths, checks, bootstrap
+    <TICKET-ID>/
+        context.md                 USER-OWNED
+        requirements.md            USER-OWNED
+        logs/<ts>.md               YOURS
+        assets/                    on demand
+        trees/<repo-slug>/         on demand, gitignored
+```
+
+## Invariants — never break these
+
+1. **Ownership.** `context.md` and `requirements.md` belong to the user. You may change *structure*
+   only: ids, status fields, dates, ordering. **Never rewrite their prose.** Your plans, findings and
+   reasoning go in `logs/`.
+   *One exception:* you may draft into a file that is **empty** (adoption). Never into a non-empty one.
+2. **Disagreement is reported, not resolved.** If a requirement is vague, contradictory or drifted,
+   say so in the log. You may *propose* a better headline; you may not edit theirs.
+3. **Newest first**, at every level — requirements, then dates within a requirement, then times.
+4. **Never read a whole requirements file to find something.** Use the index:
+   `grep -n '^### R' requirements.md`
+5. **Commit only the paths you wrote.** Never stage the user's unrelated edits.
+6. **Private remote only, and never paste sensitive data.** This repo may sync to a *private*
+   remote so a new machine can restore it — never a public one. Regardless of remote: **never paste
+   raw customer data, credentials, or PII into a ticket file.** Reference the case id and
+   link to the source system instead. A ticket file is a pointer, not a copy.
+7. **Never store external documents.** Record url + `as-of` + `hash`. Link, never copy.
+8. **Stop rather than guess.** Every gate needs a human. If you cannot reach one, stop.
+9. **Record what the human said, verbatim, before acting on it.** Every question you ask and the
+   answer you get goes into the current log under `## Execution` as a timestamped Q/A pair, in their
+   words, not your paraphrase. A decision the log cannot explain is a decision iteration nine cannot
+   trust. If the answer changed *what must be true* rather than *how to build it*, also add a
+   revision block to `requirements.md` — chat is not durable, the files are.
+
+## Mechanics
+
+```bash
+WF=~/Documents/workflow
+TS=$(date +%Y-%m-%dT%H-%M%z)                    # 2026-08-21T15-42+0700  — log filenames
+DATE=$(date +%Y-%m-%d)                          # 2026-08-21             — #### headings
+TIME=$(date '+%I:%M %p %Z')             # 03:42 PM GMT+7   — ##### headings
+HASH=$(grep -v '^- status:' requirements.md | shasum -a 256 | cut -c1-12)
+#     ^ status lines are EXCLUDED on purpose. The hash detects the USER changing scope. Including
+#       status/updated made `execute` invalidate its own hash by flipping proposed->active, forcing
+#       a spurious re-review. Verified: a status flip leaves the hash stable, a body edit moves it.
+INDEX=$(grep -n '^### R' requirements.md)        # the only way to survey requirements
+
+# ALWAYS exclude trees/ when traversing. A unit with a worktree holds 1.4 GB; `find .` without
+# this returns megabytes of a checkout you did not want to read.
+#   find . -type f -not -path '*/trees/*'
+#   grep -r --exclude-dir=trees ...
+```
+
+Resolve the unit from, in order: an explicit id in the command, the current directory if inside
+`<ID>/`, or the most recently modified unit. If two are plausible, ask.
+
+**Not everything is a ticket.** A unit is any tracked thread of work or thinking — a feature, a bug,
+an incident, a support case, a research topic, a brainstorm. The structure is identical; a research
+unit simply has requirements like `R1 · Understand how the router service routes exports`, which reach `done` the
+same way a feature does. A unit whose `requirements.md` stays empty and whose `context.md` does all
+the work is a perfectly good note.
+
+**Cross-links.** Any file may reference another unit as `[[slug]]`. Backlinks are
+`grep -rl '\[\[<slug>\]\]' .`. Convention only — no machinery, and links to units that do not
+exist yet are fine; they mark something worth writing later.
+
+## Dispatch
+
+**Subcommands win.** If the first argument is exactly `requirement`, `review`, `execute`, `revise`
+or `commit`, it is that subcommand. Anything else is a **unit id** — either a ticket id
+(`PROJ-1987`) or a kebab-case slug for work with no ticket (`export-routing`,
+`export-retry-ideas`). A unit therefore may not be named after a subcommand.
+
+| Argument | Command |
+|---|---|
+| not a subcommand below | scaffold or open that unit |
+| `requirement [summary]` | add a requirement |
+| `review` | readiness + plan → log |
+| `execute` | carry out the newest log |
+| `revise` | reopen a requirement with feedback |
+| `commit [message]` | commit the user's hand edits |
+
+---
+
+## `/workflow <UNIT>` — a ticket id or a slug
+
+1. If `$WF/<TICKET>/` exists, report its state and stop: requirement counts by status from
+   the index, the newest log, and whether its hash still matches.
+2. Otherwise create `context.md`, `requirements.md`, `logs/` from the templates below.
+3. **Adoption.** Check whether the ticket already has history — a branch named `<TICKET>` in any
+   registered repo. If so, offer to draft `context.md` from what is actually readable:
+   - `git log --oneline`, branch age, `git rev-list --left-right --count origin/<upstream>...<branch>`
+   - merge cadence and conflict composition (replay past merges in a throwaway worktree if useful)
+   - `git log --format=%an` for collaborators who push
+   - the repo's own conventions docs, and any spec URL the user supplies
+   Drafted requirements get `status: proposed` and `drafted-by: adopt`. **`review` must refuse to
+   plan against them until the user confirms each one** — an inferred requirement reads as
+   authoritative while being nobody's decision.
+4. Commit: `git -C $WF add <UNIT> && git commit -m "scaffold <UNIT>"`
+5. Tell the user which files to fill in.
+
+## `/workflow requirement [summary]`
+
+1. `grep -n '^### R' requirements.md` for the index. **Do not read the file.**
+2. If a headline looks close to `[summary]`, show it and ask: new scope, or a revision of that one?
+   If a revision, hand off to `revise`.
+3. Next id = highest `R<n>` + 1. Ids are monotonic, never reused, never renumbered.
+4. Prepend the block immediately after the file header, using `[summary]` **verbatim** as the
+   headline. Status `proposed`. Leave the body empty — it is the user's to write.
+5. **Normalise:** reconcile hand edits — missing fields, wrong ordering, absent statuses. Reorder
+   newest-first. **Leave all prose exactly as written.**
+6. Commit `requirements.md` with a plain description: `add R7 <summary>`
+7. Tell the user the block is ready for their body.
+
+## `/workflow review`
+
+Writes a log. Changes nothing else. Never executes.
+
+1. Read `context.md` and the requirements that are **not `done`** — those are the scope. Finished
+   work is never re-proposed.
+2. **Readiness**, reported first:
+   - requirements with no headline, or too vague to check
+   - pairs that contradict
+   - references to context that is not there
+   - external sources whose `hash` no longer matches — re-fetch and diff
+   - anything `drafted-by: adopt` that the user has not confirmed
+3. **Plan what is ready.** Defer what is not, and say why. One vague requirement must not block four
+   good ones.
+4. `mkdir -p logs` (git does not track empty directories, so it may be absent on a fresh clone),
+   then write `logs/$TS.md` from the template. Record `requirements-hash: $HASH`.
+5. Commit the log: `review <ids>`. If the previous log has an empty `outcome` — it was reviewed but
+   never executed — set its `outcome: superseded` first, so an un-run plan is not mistaken for one
+   still awaiting execution.
+6. Present readiness and plan. **Stop.** The user typing `execute` is the approval — there is no
+   approve step and no status to set.
+
+## `/workflow execute`
+
+1. Newest log in `logs/`. Refuse if there is none — nothing may run without a review.
+2. Recompute `$HASH`. **If it differs from the log's `requirements-hash`, stop** and tell the user to
+   re-run `review`. Requirements moved since the plan was written.
+3. Create a rollback ref per touched repo, per its registry entry. Record it in the log.
+4. Move the requirements being worked to `active`.
+5. Do the work. **At any decision the plan did not settle — competing intent, an ambiguous
+   conflict — stop and ask**, with a recommendation and your reasoning. Append each decision and its
+   reasoning to the log as you go.
+6. Run the checks from each touched repo's registry entry. Append **real output**, not a summary.
+   One red repo holds the whole iteration.
+7. **End at a local commit in the repo, with the diff shown. Do not push. Do not open an MR.**
+8. Requirements delivered → `done`. Anything unfinished stays `active` for the next pass.
+9. Set the log's `outcome`, append the commit sha and rollback ref, commit the log.
+
+A hold at any point: apply the rollback ref, set `outcome: abandoned`, **keep every finding.** An
+abandoned iteration is a record, not a deletion.
+
+## `/workflow revise`
+
+For a result that missed, or standing work coming due.
+
+1. Identify the requirement via the index. Ask if ambiguous.
+2. Append `#### $DATE` (if absent) then `##### $TIME` inside **that requirement's** section, above
+   any earlier entries. Write the user's feedback there verbatim.
+3. If it was `done`, reopen to `active` and bump `updated:`. **`done` is not terminal** — this is
+   what makes standing work possible, e.g. a recurring "keep branch current with master".
+4. Commit: `revise R2 <short note>`
+5. The hash has changed, so the next step is `review`. Say so.
+
+## `/workflow commit [message]`
+
+Commits the user's hand edits to `context.md` / `requirements.md` with `[message]` **verbatim**.
+No type vocabulary — DESIGN.md records that two were tried and both cut. If no message is given,
+show the diff and ask for one.
+
+---
+
+## Templates
+
+### `context.md`
+
+```markdown
+# Context — <TICKET>
+
+## Repositories
+| slug | branch | role |
+|---|---|---|
+| <slug> | <branch> | primary |
+
+## Collaborators pushing these branches
+-
+
+## Contracts
+API shapes, feature flags, environments.
+
+<!-- Dated entries below, newest first. Background, decisions and why, links, screenshots
+     (assets/), people to ask, dead ends already explored. -->
+
+## <DATE>
+```
+
+### `requirements.md`
+
+```markdown
+# Requirements — <TICKET>
+
+<!-- Newest first. /workflow requirement prepends here. Status is edited in place; the date heading
+     is when the requirement was added. Bodies are yours — links, images, examples. -->
+
+### R1 · <headline: one checkable statement>
+- status: proposed · added: <DATE> · updated: <DATE>
+
+<body goes here, directly under the status line — links, steps, images in assets/, examples>
+```
+
+**No date heading on the initial body.** The requirement's own content is not a revision, and
+scaffolding empty `#### <DATE>` / `##### <TIME>` headings just leaves dangling cruft the user has to
+write around. Timestamped headings are added by `revise`, and only by `revise`:
+
+```markdown
+### R1 · <headline>
+- status: active · added: 2026-08-21 · updated: 2026-08-23
+
+<original body, untouched>
+
+#### 2026-08-23
+
+##### 09:14 AM GMT+7
+What was wrong and what is wanted instead.
+```
+
+With an external source, add: `- source: <url> · as-of: <DATE> · hash: <hash>`
+
+### `logs/<ts>.md`
+
+```markdown
+---
+skill-version: 0.1.0
+requirements: [R2, R3]
+requirements-hash: <hash>
+repos: [<slug>]
+interval-since-last: <Nd>
+outcome:
+---
+
+# <one-line title>
+
+## Plan
+Readiness findings. What is in. What is deferred, and why. Risk and known hotspots.
+
+## Execution
+Decisions taken and the reasoning for each.
+
+## Checks
+Real command output.
+
+## Outcome
+Commit sha, rollback ref, requirement statuses.
+```
+
+Never edit a log once `outcome` is set. Iteration nine reading what iteration eight decided is the
+whole point of keeping them.
+
+`interval-since-last` is recorded because iteration cost grows super-linearly with the gap — measured,
+not assumed. It is an observation, not a target.
