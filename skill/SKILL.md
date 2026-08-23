@@ -97,6 +97,8 @@ TS=$(date +%Y-%m-%dT%H-%M%z)                    # 2026-08-21T15-42+0700  — log
 DATE=$(date +%Y-%m-%d)                          # 2026-08-21             — #### headings
 TIME=$(date '+%I:%M %p %Z')             # 03:42 PM GMT+7   — ##### headings
 HASH=$(grep -v '^- status:' requirements.md | shasum -a 256 | cut -c1-12)
+bin/flo-capture                  # runs automatically via the Stop hook; safe to run by hand
+bin/flo-capture --target R1      # aim it (this is what `/flo revise R1` does)
 #     ^ status lines are EXCLUDED on purpose. The hash detects the USER changing scope. Including
 #       status/updated made `execute` invalidate its own hash by flipping proposed->active, forcing
 #       a spurious re-review. Verified: a status flip leaves the hash stable, a body edit moves it.
@@ -134,7 +136,7 @@ or `commit`, it is that subcommand. Anything else is a **unit id** — either a 
 | `requirement [summary]` | add a requirement |
 | `review` | readiness + plan → log |
 | `execute` | carry out the newest log |
-| `revise` | reopen a requirement with feedback |
+| `revise <Rn>` | aim capture at that requirement and reopen it |
 | `commit [message]` | commit the user's hand edits |
 
 ---
@@ -204,23 +206,39 @@ Writes a log. Changes nothing else. Never executes.
 6. Run the checks from each touched repo's registry entry. Append **real output**, not a summary.
    One red repo holds the whole iteration.
 7. **End at a local commit in the repo, with the diff shown. Do not push. Do not open an MR.**
-8. Requirements delivered → `done`. Anything unfinished stays `active` for the next pass.
+8. Requirements delivered → `done`, and delete `.capture-target` if it pointed at one of them, so
+   later input does not land in finished work. Anything unfinished stays `active` for the next pass.
 9. Set the log's `outcome`, append the commit sha and rollback ref, commit the log.
 
 A hold at any point: apply the rollback ref, set `outcome: abandoned`, **keep every finding.** An
 abandoned iteration is a record, not a deletion.
 
-## `/flo revise`
+## `/flo revise <Rn>`
 
-For a result that missed, or standing work coming due.
+Aims capture at a requirement, so everything you say from then on is filed there — no guessing.
 
-1. Identify the requirement via the index. Ask if ambiguous.
-2. Append `#### $DATE` (if absent) then `##### $TIME` inside **that requirement's** section, above
-   any earlier entries. Write the user's feedback there verbatim.
-3. If it was `done`, reopen to `active` and bump `updated:`. **`done` is not terminal** — this is
-   what makes standing work possible, e.g. a recurring "keep branch current with master".
-4. Commit: `revise R2 <short note>`
+```bash
+bin/flo-capture --target R1          # validates R1 exists, writes .capture-target
+```
+
+1. Take the id from the argument (`r1` and `R1` both work). **If none is given, ask** — do not infer
+   from recency. Show the index so the choice is easy:
+   `grep -n '^### R' requirements.md`
+2. Run `flo-capture --target <Rn>`. It refuses an id that does not exist rather than creating one.
+3. If the requirement was `done`, reopen it to `active` and bump `updated:`. **`done` is not
+   terminal** — this is what makes standing work possible, such as a recurring "keep branch current
+   with master".
+4. Confirm the aim out loud: *"capturing into R1"*. A silent target is one that files your words
+   somewhere you did not expect.
 5. The hash has changed, so the next step is `review`. Say so.
+
+Everything after that — your instructions, your answers to clarifying questions, the commands you
+type — lands under `Rn` with a `##### <TIME>` heading, automatically, via the `Stop` hook. **That is
+the point:** the requirement accumulates the reasoning that produced the solution, not just the
+final statement of it.
+
+The aim persists until another `revise` moves it. `execute` clears it when the requirement reaches
+`done`, so stray input never lands in finished work.
 
 ## `/flo commit [message]`
 

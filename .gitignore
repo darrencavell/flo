@@ -1,3 +1,4 @@
 workflows/*/trees/
 workflows/*/.capture-state
+workflows/*/.capture-target
 .DS_Store

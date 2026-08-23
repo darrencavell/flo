@@ -4,7 +4,8 @@
 Deterministic by design: reads the record rather than relying on anyone remembering. Safe to run
 repeatedly — a state file tracks the last captured timestamp, so nothing is duplicated.
 
-  flo-capture [unit-dir]     default: nearest unit from $PWD
+  flo-capture [unit-dir]                 capture new turns
+  flo-capture --target R1 [unit-dir]     aim subsequent capture at R1, then capture
 
 Exits 0 and does nothing when there is no unit, no transcript, or nothing new. Never fails a hook.
 """
@@ -71,17 +72,80 @@ def human_events(path: pathlib.Path, since: str):
     return out
 
 
-def target_heading(req_text: str):
-    """File under the single active requirement; otherwise a clearly-marked holding block."""
+def ids_in(req_text: str):
+    return re.findall(r'^### (R\d+) ·', req_text, re.M)
+
+
+def target_heading(unit: pathlib.Path, req_text: str):
+    """Resolve where captured turns land, most explicit first.
+
+    1. an aim the human set with `--target` (from `/flo revise R1`) — no guessing
+    2. the single `active` requirement, if there is exactly one
+    3. nothing: an `Unfiled` block, because guessing writes fiction into a scope file
+    """
+    aim = unit / ".capture-target"
+    if aim.exists():
+        rid = aim.read_text().strip().upper()
+        if rid in ids_in(req_text):
+            return rid
+        aim.unlink()                      # stale (requirement renumbered or removed)
     active = re.findall(r'^### (R\d+) · .*\n- status: active', req_text, re.M)
     return active[0] if len(active) == 1 else None
 
 
+def parse_blocks(section: str):
+    """Split a requirement into (head, {date: {time: body}}). head = ### line, status, free body."""
+    parts = re.split(r'^#### (\d{4}-\d{2}-\d{2})\s*$', section, flags=re.M)
+    head, dates = parts[0].rstrip(), {}
+    for i in range(1, len(parts), 2):
+        d, rest = parts[i], parts[i + 1]
+        chunks = re.split(r'^##### (.+?)\s*$', rest, flags=re.M)
+        for j in range(1, len(chunks), 2):
+            dates.setdefault(d, {})[chunks[j].strip()] = chunks[j + 1].strip()
+    return head, dates
+
+
+def render_blocks(head: str, dates: dict):
+    """Newest first at both levels — dates descending, times descending within a date."""
+    def tkey(t):
+        m = re.match(r'(\d{1,2}):(\d{2})\s*(AM|PM)', t, re.I)
+        if not m:
+            return (0, 0)
+        h, mi, ap = int(m.group(1)) % 12, int(m.group(2)), m.group(3).upper()
+        return (h + (12 if ap == "PM" else 0), mi)
+    out = [head]
+    for d in sorted(dates, reverse=True):
+        out.append(f"\n\n#### {d}")
+        for t in sorted(dates[d], key=tkey, reverse=True):
+            out.append(f"\n\n##### {t}\n{dates[d][t]}")
+    return "".join(out) + "\n"
+
+
+def set_target(unit: pathlib.Path, rid: str):
+    req = (unit / "requirements.md").read_text()
+    rid = rid.upper()
+    if rid not in ids_in(req):
+        print(f"flo-capture: no such requirement {rid}. Present: {', '.join(ids_in(req)) or 'none'}",
+              file=sys.stderr)
+        return 1
+    (unit / ".capture-target").write_text(rid)
+    print(f"flo-capture: capturing into {rid}")
+    return 0
+
+
 def main():
-    start = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else pathlib.Path.cwd()
+    args = sys.argv[1:]
+    aim = None
+    if args and args[0] == "--target":
+        if len(args) < 2:
+            print("flo-capture: --target needs a requirement id", file=sys.stderr); return 1
+        aim, args = args[1], args[2:]
+    start = pathlib.Path(args[0]).resolve() if args else pathlib.Path.cwd()
     unit = find_unit(start)
     if not unit:
         return 0
+    if aim and set_target(unit, aim):
+        return 1
     state = unit / ".capture-state"
     since = state.read_text().strip() if state.exists() else ""
 
@@ -94,27 +158,29 @@ def main():
 
     req = unit / "requirements.md"
     text = req.read_text()
-    rid = target_heading(text)
+    rid = target_heading(unit, text)
 
-    chunks, last_date = [], None
+    new = {}
     for ts, kind, body in events:
         dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(TZ)
-        d, t = dt.strftime("%Y-%m-%d"), dt.strftime("%I:%M %p GMT+7")
-        if d != last_date:
-            chunks.append(f"\n#### {d}\n")
-            last_date = d
+        d = dt.strftime("%Y-%m-%d")
+        label = {"command": " — command", "said": "", "answered": " — answer"}[kind]
+        t = dt.strftime("%I:%M %p GMT+7") + label
         quoted = "\n".join("> " + l for l in body.splitlines())
-        label = {"command": "command", "said": "", "answered": "answer"}[kind]
-        chunks.append(f"\n##### {t}{(' — ' + label) if label else ''}\n{quoted}\n")
+        # same timestamp twice in one turn: keep both rather than silently dropping one
+        while t in new.get(d, {}):
+            t += " "
+        new.setdefault(d, {})[t] = quoted
 
-    block = "".join(chunks)
     if rid:
-        # append inside that requirement, before the next ### or EOF
         m = re.search(rf'^### {rid} · .*?(?=^### R|\Z)', text, re.M | re.S)
-        seg = m.group(0).rstrip()
-        text = text[:m.start()] + seg + "\n" + block + "\n" + text[m.end():]
+        head, dates = parse_blocks(m.group(0))
+        for d, times in new.items():
+            dates.setdefault(d, {}).update(times)
+        text = text[:m.start()] + render_blocks(head, dates) + "\n" + text[m.end():]
     else:
-        text = text.rstrip() + "\n\n### Unfiled — captured input, not yet assigned to a requirement\n" + block
+        text = text.rstrip() + "\n\n### Unfiled — captured input, not yet assigned to a requirement\n" \
+               + render_blocks("", new)
 
     req.write_text(text)
     state.write_text(events[-1][0])
