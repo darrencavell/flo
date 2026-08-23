@@ -40,22 +40,54 @@ every cut is recorded there with its reason, so do not reintroduce something it 
    link to the source system instead. A ticket file is a pointer, not a copy.
 7. **Never store external documents.** Record url + `as-of` + `hash`. Link, never copy.
 8. **Stop rather than guess.** Every gate needs a human. If you cannot reach one, stop.
-9. **Record what the human said, verbatim, before acting on it — and file it by durability.**
+9. **Everything the human says goes into `requirements.md`, quoted, before you act on it.** Their
+   commands, their answers to your clarifying questions, their corrections — all of it, verbatim,
+   under a `##### <TIME>` heading inside the requirement it concerns. Quote with `>` so authorship
+   is unmistakable; your interpretation goes underneath, never inside the quote.
 
-   | What they said | Goes to | Test |
-   |---|---|---|
-   | changed *what must be true* | `requirements.md`, as a revision under that `R` | would a future iteration build the wrong thing without it? |
-   | a fact about the world that outlives this unit | `context.md`, dated entry | is it still true on a different ticket? |
-   | chose between implementations, corrected you, or was operational | the current log only | is it only meaningful inside this iteration? |
+   `logs/` is **yours** — your plans, findings and reasoning. Do not file the human's words there.
+   Chat is not durable; `requirements.md` is the record of what they actually asked for.
 
-   Quote them with `>` so authorship stays visible; your interpretation goes underneath, never
-   inside the quote. When in doubt file it in the log — a log entry is cheap, a fabricated
-   requirement is not.
- Every question you ask and the
-   answer you get goes into the current log under `## Execution` as a timestamped Q/A pair, in their
-   words, not your paraphrase. A decision the log cannot explain is a decision iteration nine cannot
-   trust. If the answer changed *what must be true* rather than *how to build it*, also add a
-   revision block to `requirements.md` — chat is not durable, the files are.
+   If it relates to no existing requirement, it is new scope: assign the next `R` id.
+
+## Naming a unit
+
+Folder names are a **short subject**, never a ticket id — a unit may have no ticket, gain one later,
+or span several. Ticket ids live in `context.md`'s header table.
+
+- kebab-case, **2-4 words, 32 characters or fewer**
+- a **noun phrase naming the subject**, not the action taken and not its status
+- unique within `workflows/`, and stable — renaming breaks worktree registrations (repair with
+  `git worktree repair <new-path>` from each parent repo)
+
+| Good | Why |
+|---|---|
+| `multi-currency-overview` | names the subject, reads years later |
+| `apsara-db`, `cassandra-eval` | research units, no ticket at all |
+| `export-retry-backoff` | specific enough to distinguish from neighbours |
+
+| Bad | Why |
+|---|---|
+| `PROJ-1876` | an id is not a subject; belongs in `context.md` |
+| `fix-the-dropdown` | names the action, which changes every iteration |
+| `overview-wip` | encodes status, which the requirement fields already track |
+| `multi-currency-selection-on-the-overview-page` | too long to type or scan |
+
+## Reading budget
+
+This workflow is only worth its token cost if reading stays bounded. In order:
+
+1. **Survey with the index, never the file.** `grep -n '^### R' requirements.md` is the only way to
+   see what requirements exist.
+2. **Read only requirements that are not `done`**, and within one, only its **newest two** dated
+   blocks unless the older history is genuinely in question. A long-running requirement accumulates
+   many passes; the recent ones carry the live intent.
+3. **Read only the newest log.** Older logs are an archive, opened on demand — never swept.
+4. **Never traverse into `trees/`.** `find . -not -path '*/trees/*'`, `grep --exclude-dir=trees`.
+5. **Delegate bulk retrieval to a cheap subagent.** Fact-gathering that returns a digest — git state,
+   upstream diffs, "where is X defined", log archaeology — goes to a **haiku** subagent that reports
+   findings, not file contents. Keep judgement (readiness, planning, resolving competing intent) in
+   the main model. The gathering is bulk and mechanical; the judgement is the part worth paying for.
 
 ## Mechanics
 
