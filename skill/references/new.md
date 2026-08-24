@@ -3,7 +3,7 @@
 Folder names are a **short subject**, never a ticket id — a unit may have no ticket, gain one later,
 or span several. Ticket ids live in `context.md`'s header table.
 
-- kebab-case, **2-4 words, 32 characters or fewer**
+- kebab-case, **up to 5 words, 50 characters or fewer**
 - a **noun phrase naming the subject**, not the action taken and not its status
 - unique within `workflows/`, and stable — renaming breaks worktree registrations (repair with
   `git worktree repair <new-path>` from each parent repo)
