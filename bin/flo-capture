@@ -91,7 +91,7 @@ def insert_entry(text, rid, date, label, body):
     seg = m.group(0).rstrip("\n")
     entry = f"##### {label}\n{body}".rstrip()
     dh = f"#### {date}"
-    at = re.search(rf'^{re.escape(dh)}\s*$', seg, re.M)
+    at = re.search(rf'^{re.escape(dh)}[ \t]*$', seg, re.M)
     if at:                                   # existing date -> newest time goes right below it
         cut = at.end()
         seg = seg[:cut] + "\n\n" + entry + seg[cut:]
