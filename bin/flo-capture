@@ -67,7 +67,7 @@ def human_events(path, since):
                     cc = b.get("content")
                     txt = cc if isinstance(cc, str) else "".join(
                         x.get("text", "") for x in cc if isinstance(x, dict)) if isinstance(cc, list) else ""
-                    if "The user answered:" in txt:
+                    if txt.startswith("Your questions have been answered:"):
                         for q, a in re.findall(r'"([^"]+)"="([^"]*)"', txt):
                             out.append((ts, "answered", f"{a}\n\n(asked: {q})"))
     return out
