@@ -107,20 +107,19 @@ def insert_entry(text, rid, date, label, body):
     return out
 
 
-def merge_said_command(events):
-    """A Skill invocation echoes its args back as a synthetic 'command' turn right after the
-    human's real 'said' turn. That command text is the assistant's paraphrase, not the human's
-    words — merge the pair into one entry so only the human's line is quoted."""
-    merged, i = [], 0
-    while i < len(events):
-        ts, kind, body = events[i]
-        if kind == "said" and i + 1 < len(events) and events[i + 1][1] == "command":
-            merged.append((ts, "said+command", (body, events[i + 1][2])))
-            i += 2
-        else:
-            merged.append((ts, kind, body))
-            i += 1
-    return merged
+def group_events(events):
+    """One entry per human turn, not per transcript line. A 'said' starts a new group; every
+    'command' (a Skill invocation echoing back my own paraphrase) and 'answered' (the human's
+    reply to a question I asked) that follows, up to the next 'said', rolls into that same group
+    instead of getting its own heading. 'said' and 'answered' are the human's actual words, so
+    they stay quoted; 'command' is my paraphrase, so it renders unquoted."""
+    groups, cur = [], None
+    for ts, kind, body in events:
+        if kind == "said" or cur is None:
+            cur = {"ts": ts, "parts": []}
+            groups.append(cur)
+        cur["parts"].append(("quoted" if kind in ("said", "answered") else "plain", body))
+    return groups
 
 
 def reopen(text, rid):
@@ -191,7 +190,7 @@ def main():
         return 0
     events.sort()
     last_ts = events[-1][0]
-    events = merge_said_command(events)
+    groups = group_events(events)
 
     req_path = unit / "requirements.md"
     text = req_path.read_text()
@@ -201,16 +200,12 @@ def main():
               "run `flo-capture --target R<n>` first; nothing written.", file=sys.stderr)
         return 0
 
-    for ts, kind, body in events:
-        dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(TZ)
-        suffix = " — answer" if kind == "answered" else ""
-        label = dt.strftime("%I:%M %p GMT+7") + suffix
-        if kind == "said+command":
-            said, command = body
-            entry_body = "\n".join("> " + l for l in said.splitlines()) + "\n\n" + command
-        else:
-            entry_body = "\n".join("> " + l for l in body.splitlines())
-        text = insert_entry(text, rid, dt.strftime("%Y-%m-%d"), label, entry_body)
+    for g in groups:
+        dt = datetime.datetime.fromisoformat(g["ts"].replace("Z", "+00:00")).astimezone(TZ)
+        label = dt.strftime("%I:%M %p GMT+7")
+        rendered = ["\n".join("> " + l for l in body.splitlines()) if style == "quoted" else body
+                    for style, body in g["parts"]]
+        text = insert_entry(text, rid, dt.strftime("%Y-%m-%d"), label, "\n\n".join(rendered))
     req_path.write_text(text)
     state.write_text(last_ts)
     print(f"flo-capture: {len(events)} turn(s) -> {rid}")
