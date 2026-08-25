@@ -1,430 +1,294 @@
 # Workflow — a human-in-the-loop iteration framework
 
-**Status:** design, awaiting review
+**Status:** revised — bash CLI, headless-agent execution
 **Created:** 2026-08-21
-**First instance:** `PROJ-1987` — measured data now lives in
-`repos/dashboard-web.md`
+**Revised:** 2026-08-25 — replaced the Claude-Code-interactive-skill design with a standalone bash
+CLI. First instance: `PROJ-1987`. First real incident run: `example-incident`,
+which is the session that surfaced why the original design needed to change — see *Why this
+revision* below.
 
 ## Purpose
 
 Carry a piece of work — a feature, a bug fix, an incident, a support case — through as many
-iterations as it needs, over days or months, where each iteration is reviewed by a human, executed,
-and recorded.
+iterations as it needs, over days or months, where each iteration is proposed, confirmed, and
+recorded. Repo-agnostic and task-agnostic: facts about a repository live in the repo registry;
+facts about a piece of work live in its ticket folder.
 
-The framework is repo-agnostic and task-agnostic. Facts about a repository live in the repo
-registry; facts about a piece of work live in its ticket folder.
+## Why this revision
+
+The original design was invoked as a Claude Code skill: you typed `/flo review` inside an
+interactive chat, and Claude read markdown instructions and did the work live. Two problems showed
+up in the first real incident ticket:
+
+1. **The tool's correctness depended on where the chat happened to be launched from.** A Claude
+   Code session's transcript directory is fixed at launch and cannot be changed or inferred
+   mid-session — no hook, slash command, or flag moves it. `flo-capture`, which mined that
+   transcript to reconstruct what the human typed, worked only when the session's cwd happened to
+   match the unit folder, and broke silently otherwise.
+2. **Reconstructing intent from an AI chat transcript is inherently fragile.** A single session
+   produced multiple real bugs in that reconstruction: a Skill invocation's echoed arguments
+   getting mislabeled as the human's own words, a wrong trigger phrase silently dropping real
+   answers while self-matching the script's own source code, an off-by-one in a heading regex that
+   silently ate blank lines, and a same-timestamp sort tiebreak that scrambled entry order. None of
+   these were typos — they were the natural failure mode of inferring structured intent from
+   unstructured chat.
+
+The fix for both: stop inferring. `flo` is now a plain bash CLI. It takes the human's words as real
+CLI arguments — there is no transcript to mine, because the input already arrived as text. It runs
+from any terminal, with the ticket resolved from an explicit argument or the current directory read
+fresh at invocation time — never from a session's frozen launch state. For the judgment-requiring
+steps (planning, investigating, executing), it shells out to `claude -p` with full tool access
+(the same MCP servers an interactive session gets, since that configuration isn't session-scoped),
+but the human is a real, present operator running the CLI in their own terminal — not an inference
+target.
 
 ## Three layers
 
 | Layer | Lives in | Holds | Knows about |
 |---|---|---|---|
-| **Framework** | `~/.claude/skills/flo/`, this document | the loop, the commands, the file formats | nothing about any repo |
+| **Framework** | `~/Documents/flo/bin/flo`, this document | the loop, the commands, the file formats | nothing about any repo |
 | **Repo registry** | `repos/<slug>.md` | checkout path, upstream, check commands, bootstrap | one repository |
 | **Ticket** | `<TICKET>/` | context, requirements, iteration logs | one piece of work, across one or more repos |
 
 A ticket references repos by slug. A command reads all three layers and writes only to the ticket.
+The `~/.claude/skills/flo/` Claude Code skill is retired — there is nothing left for an interactive
+session to interpret; the CLI *is* the framework now.
 
 ## Layout
 
 ```
 ~/Documents/flo/workflows/                 the repo — several units in flight at once
-    skill/SKILL.md                    the procedure  -> ~/.claude/skills/flo
-    command/flo.md               the slash command (CLI only)
+    bin/flo                           the CLI (single script, subcommands)
     repos/<slug>.md                   repo registry
-    install.sh
+    install.sh                        also installs the `flo` shell-function wrapper
     DESIGN.md  README.md
 
     PROJ-1876/                      a unit — ticket, incident, research, brainstorm
-        context.md                     yours
-        requirements.md                yours
-        logs/<ts>.md                   mine, one per iteration
+        context.md                     yours — free-form narrative
+        requirements.md                yours, scaffolded and appended to by the CLI
+        logs/<ts>.md                   the CLI's, one per iteration
         assets/                        on demand — pasted screenshots, diagrams
         trees/<repo-slug>/             on demand — gitignored, never committed
     export-routing/                    a unit with no ticket id
 ```
 
-**Units live at the repo root; system directories carry a `_` prefix** so they sort first and read
-as "not a unit". There is no container directory: a word that had to describe both a five-month
-epic and a research note was renamed twice (`epics/` -> `tickets/` -> `notes/`) before the honest
-conclusion — the repo is the container, and each subfolder is one workflow.
-
-**Tickets are top level, not nested under a repo.** A ticket can span repositories — a backend and a
-frontend shipped together is the normal case — so nesting under one slug would be false as soon as
-a second repo joins.
+**Units live at the repo root; system directories carry a `_` prefix.** No container directory —
+the repo is the container, each subfolder is one workflow. **Tickets are top level, not nested
+under a repo** — a ticket can span repositories, so nesting under one slug would be false as soon
+as a second repo joins.
 
 ## Who writes what
 
-The single most important boundary in this design, because it is what makes the framework safe to
-hand real intent to.
-
-| File | Written by | I may change |
+| File | Written by | The CLI may change |
 |---|---|---|
-| `requirements.md` | **you** | structure only — id, status, dates, ordering. Never your prose |
-| `context.md` | **you** | nothing |
-| `logs/` | **me** | everything |
+| `requirements.md` | **you, via the CLI's own commands** | structure only — headings, status, dates. Never rewrites the text you gave it |
+| `context.md` | **you, plus an auto-appended summary after every `execute`/`ask`** | appends only — a new dated entry. Never rewrites an existing one |
+| `logs/` | **the CLI** | everything, until `outcome` is set — then nothing |
 
-**Your words are the source of truth for intent; my log is the source of truth for
-interpretation.** When I think a requirement is vague, contradicts another, or has drifted from its
-source, I do not fix it — `review` reports it and you decide whether to `revise`. I may *propose* a
-clearer headline in the log for you to accept or ignore, never edit one silently.
+**Your words are still the source of truth for intent.** The difference from the original design is
+*how* they arrive: not reconstructed from a chat transcript, but taken directly as the argument you
+typed to `flo new requirement` or `flo ask`. There is no separate normalise step and no drift to
+detect, because the CLI writes the argument verbatim the moment you run the command.
 
-A disagreement between us therefore shows up as two files that differ, rather than being resolved by
-whoever wrote last. The headline passed to `/flo requirement` is written verbatim.
-
-**One exception, for adoption: I may draft into an empty file; I may never rewrite a non-empty one.**
-When a ticket is adopted there is no prose of yours to damage, so the rule survives intact from the
-first edit onward.
-
-## Newest first, grouped by requirement
-
-`requirements.md` is grouped by **requirement**, not by date — all activity on `R2` sits together,
-which is how it actually gets read. Newest first at every level: requirements, then dates within a
-requirement, then times within a date.
+## `requirements.md`
 
 ```markdown
-### R2 · Support local docker compose OPD Web for Remittance License
-- status: active · added: 2026-08-18 · updated: 2026-08-21
-- source: <url> · as-of: 2026-08-18 · hash: a1b2c3d4
+# <TICKET>
 
-#### 2026-08-21
+## R1 - <requirement-brief>
+- status: active · added: <date> · updated: <date>
 
-##### 11:53 AM GMT+7
-Latest revision — what was wrong, what is wanted instead.
+<body — the brief, plus whatever you hand-edit in: links, images, examples>
 
-##### 10:27 AM GMT+7
-An earlier pass the same day.
+### <date>
 
-#### 2026-08-18
-
-##### 08:13 PM GMT+7
-The original body. Links, screenshots in assets/, edge cases, examples.
-
-### R1 · Update copy writing to transfer
-- status: done · added: 2026-08-18 · updated: 2026-08-21
-...
+#### <time>
+<the literal text of whatever command touched this requirement>
 ```
 
-Because every headline is a `### RXXX · …` line, **`grep '^### R'` yields the complete
-id-and-headline index** in a few hundred tokens no matter how long the file grows. That index is
-what makes duplicate detection possible without reading the file, and what keeps token cost flat as
-a ticket ages.
+Newest-created requirement sits at the top — `flo new requirement` always prepends, so **"the
+latest requirement" is simply the first `## R` block in the file**, no extra bookkeeping needed to
+track it. `grep '^## R'` yields the complete id-and-headline index, same property the original
+design relied on, one heading level shallower.
 
-`context.md` follows the same shape: a stable header, then dated entries newest first.
+**`status` is informational only now**, not something any command branches on. The original design
+used it to compute scope across an entire ticket ("every requirement not `done`") for `review` to
+plan against. That scope computation no longer exists — every `execute`/`ask` targets exactly one
+requirement (explicit, or the latest) — so nothing in the CLI reads `status` to decide what to work
+on. It's cheap to keep because Claude already judges "did this get resolved" as a natural part of
+finishing a run; the CLI just records that judgment so a glance at the file shows what's open
+without opening a log.
 
-Dated headings show what was **added or revised, and when**. Git history shows what was **edited** —
-a status flipping, a correction, a typo. Different questions, both answered.
+**No `- source: url · as-of: · hash:` convention anymore for external documents** — no separate
+`review` pass to detect hash drift. If you paste in a link, note the date next to it if it matters;
+drift is now your call to notice, not the CLI's to catch.
 
-### Status
-`proposed` / `active` / `done` / `dropped`, held in the field under the headline.
+## `context.md`
 
-**`done` is not terminal.** A `revise` on a finished requirement reopens it to `active`, which is
-what makes standing work possible — see below.
+```markdown
+# <TICKET>
 
-**Scope is every requirement that is not `done`.** Finished work is never re-proposed, so an
-iteration stays proportional to what changed rather than to the size of the ticket.
+## <date>
 
-### Standing requirements
-Recurring work — keeping a branch current, a periodic audit — is one requirement that is reopened
-rather than a new id each time:
-
-```
-R3 · Keep branch current with master    status: done     <- resting, out of scope
-    /flo revise "sync with master" status: active   <- reopened, now in scope
-    review -> execute                   status: done     <- resting again
-```
-
-Its dated blocks become the history of every sync, with the gaps visible. No special case in the
-rules: a standing requirement is simply out of scope until you reopen it.
-
-## Commands
-
-One skill at `~/.claude/skills/flo/SKILL.md`, dispatching on the first argument.
-
-### `/flo <TICKET>`
-Scaffolds the ticket folder, or opens an existing one. An argument matching
-`^[A-Z][A-Z0-9]+-[0-9]+$` is a ticket id; anything else is a subcommand, so the two never collide.
-
-Creates `context.md`, `requirements.md` and `logs/`. `assets/` and `trees/` appear when needed.
-
-**Adoption.** Work that predates this framework is the normal case, not the exception — a branch
-months old with its own history. When the ticket already has a branch in a registered repo, the
-command offers to draft `context.md` from what it can actually read: branch age and divergence,
-merge cadence, conflict composition, collaborators who push, the repo's own conventions and check
-commands, and any spec URL you hand it.
-
-Drafted requirements land as `status: proposed` with a `drafted-by: adopt` marker. **`review`
-refuses to plan against them until you confirm each one.** Inferred requirements read as
-authoritative while being nobody's decision; without that refusal I would build against scope I
-invented and then cite it as yours.
-
-### `/flo requirement [summary]`
-Prepends a requirement block: next id, your summary as the headline verbatim, `status: proposed`,
-today's date and time headings. Then stops — the body is yours, and takes links, urls, pasted
-images, whatever the requirement needs.
-
-Before assigning an id it greps the headline index and, if something looks close, shows it and asks
-whether this is new scope or a revision of that requirement.
-
-Every invocation also **normalises** the file: reconciles hand edits, fills missing fields, keeps
-ids monotonic and ordering newest-first, leaves your prose alone. Editing by hand is expected. It
-never rejects your edit.
-
-Normalising rewrites a file you own, so it commits its own result — a bad normalise is recoverable
-with `git revert`, not just detectable.
-
-### `/flo review`
-Lays out what it has and what it plans to do. Writes a log; changes nothing else.
-
-Reports readiness first — requirements with no headline, statements too vague to check, pairs that
-contradict, references to context that is not there, external sources whose hash has drifted. Then
-the plan **for what is ready**, listing what it defers and why. One vague requirement does not block
-four good ones.
-
-Runs when only requirements changed, when only context changed, or both.
-
-Writes `logs/<ISO-timestamp>.md` with the findings, the plan, the requirement ids, the repos and
-their order if dependent, and a `requirements-hash` of the file as it stood.
-
-### `/flo execute`
-Carries out the newest log's plan. **Invoking it is the agreement** — there is no separate approval
-step and no status to keep in sync; the command you type is the decision.
-
-Refuses if there is no review log to execute, or if `requirements.md` no longer matches that log's
-`requirements-hash`. The first refusal keeps the review mandatory without a state machine to
-enforce it.
-
-The hash refusal is what wires `revise` back into the loop: a revision changes the file, the hash
-stops matching, and `execute` sends you through `review` again. One rule instead of a special case.
-Re-running `review` supersedes the previous plan, since the newest log is the one that counts.
-
-Stops for judgement calls, runs the checks from each touched repo's registry entry, and **ends at a
-local commit with the diff shown**. It does not push and does not open an MR — those are
-outward-facing and get their own explicit yes.
-
-Requirements it delivered move to `done`. Anything it could not finish stays `active` for the next
-pass, so a half-successful iteration needs no ceremony.
-
-### `/flo commit [message]`
-Commits your hand edits to `context.md` and `requirements.md`, with the message you supply verbatim.
-Editing these files directly is a premise of the design, so those changes need a home that no command
-would otherwise give them.
-
-There is **no commit-type vocabulary.** Write whatever message you like — a conventional prefix if
-you want one, a plain sentence if you do not. The framework neither defines nor validates a format,
-because the commands already know what they changed and a taxonomy would only add a lookup step.
-
-Every other command **commits its own writes** with a plain one-line description of what it did —
-`add R7 support local docker compose`. This is what makes every state recoverable: a bad normalise is
-a `git revert` away rather than a loss. A command commits only the paths it wrote, never your
-unrelated edits sitting alongside them.
-
-**Local only, no remote.** This folder accumulates branch names, collaborator names and internal
-document links.
-
-### `/flo revise`
-For when the result does not meet expectation, or when standing work comes due. Adds a timestamped
-heading inside the relevant requirement's own section, where you write what is wrong or what you now
-want. Reopens a `done` requirement to `active`.
-
-Kept separate from `requirement` because the distinction matters when reading history later: a new
-`RXXX` is new scope, a revision is the same scope re-aimed. Both are dated, so the record shows how
-many passes a requirement actually took.
-
-Changes the hash, so the next step is `review`.
-
-## The loop
-
-```
-/flo PROJ-1987            create the ticket
-        |
-/flo requirement [summary]   new scope; you write the body
-        |
-/flo review                  readiness + plan for everything not done      <--+
-        |                                                                          |
-/flo execute                 agreement; judgement calls, checks, commit       |
-        |                         requirements -> active -> done                   |
-        |                                                                          |
-        +--- not satisfied, or standing work due? --> /flo revise ------------+
-                                                      (reopens, changes the hash)
+### <time>
+<a one-line summary from execute, or the answer from ask>
 ```
 
-Nothing advances without you typing the next command. A command that cannot reach a human stops.
+The original design's `## Repositories` / `## Contracts` header tables are gone. If a ticket needs
+that information, it goes in `requirements.md`'s `R1` body as prose — free text, read by whichever
+`execute` run needs it, the same way tonight's actual investigation found a repo from a plain
+sentence with a local-path link, not a structured table. The trade-off, stated plainly: repo
+association is no longer machine-parseable by the CLI itself. `execute` infers it by having Claude
+read the ticket's prose, same as any other judgment call it already makes.
 
-Every command commits its own writes as it goes; `/flo commit` picks up your hand edits. Undo
-at any point is `git` on this folder, which is why nothing here needs a bespoke backup.
+## `logs/<ts>.md`
 
-### Rollback
-A rollback ref per touched repo, created before execution changes anything, named per that repo's
-registry entry. Holding at any point applies it and keeps every finding in the log — an abandoned
-iteration is a record, not a deletion.
-
-## Ticket folder contract
-
-### `context.md` — yours
-A header, then dated entries, newest first.
-
-Header holds what a newcomer needs first: the **repositories** this ticket touches with their branch
-and role, who else pushes to them, and the technical contracts that matter — API response shapes,
-feature flags, environments.
-
-Dated entries hold everything you would otherwise have to remember: background, decisions and why,
-links to specs and tickets, screenshots, people to ask, dead ends already explored. Free-form and
-expected to accumulate. Images go in `assets/`.
-
-This is the file that makes a ticket resumable after a month away, and the one a command reads to
-understand *why* before proposing *what*.
-
-### `requirements.md` — yours, scaffolded and normalised by `/flo requirement`
-Shape and rules as above. External sources are recorded as url, `as-of` and `hash` — **never the
-document body.** Specs run to tens of kilobytes; copying one into a ticket folder does not scale and
-goes stale invisibly. Drift is a hash mismatch, surfaced by `review`.
-
-### `logs/<ts>.md` — mine, one per iteration
-Timestamped `2026-08-21T14-30+0700` — sortable, explicit offset so local time is never ambiguous
-later. Written by `review`, appended to by `execute`. One iteration's whole
-story, top to bottom:
+Same timestamped, immutable-once-`outcome`-is-set shape as the original design, with a few changes
+noted below the template:
 
 ```markdown
 ---
-skill-version: 0.1.0
-requirements: [R2, R3]
-requirements-hash: <hash>
-repos: [dashboard-web]
-interval-since-last: 10d
-outcome: done | abandoned
+skill-version: 0.2.0
+requirement: R1
+repos: [<slug>]
+outcome: done | declined | abandoned
 ---
 
 # <one-line title>
 
 ## Plan        — readiness findings, what is in, what is deferred and why, risk
-## Execution   — judgement calls and their reasoning
+## Execution   — judgment calls and their reasoning
 ## Checks      — real command output
-## Outcome     — commit, rollback ref, requirement statuses
+## Outcome     — commit, rollback ref, requirement status
 ```
 
-`interval-since-last` is recorded because iteration cost grows super-linearly with the gap — measured
-on the first instance, not assumed. An observation, not a target.
+`requirements` (plural, a list) becomes `requirement` (singular) — a log now always belongs to
+exactly one requirement, matching `execute`'s new single-target scope. `requirements-hash` is gone
+entirely — see *Non-goals*. `outcome` gains a third value, `declined`: the plan was generated and
+shown, but you said no at the confirmation prompt, so nothing executed and nothing needs rolling
+back. Distinct from `abandoned`, which means execution had already started (a rollback ref exists)
+before something forced a hold.
 
-Logs are never edited once `outcome` is set. Iteration nine reading what iteration eight decided is
-the entire value of keeping them.
+## Commands
 
-### `assets/` — flat, named descriptively
-Pasted screenshots and diagrams, referenced from the entry that needed them. **Not** date-foldered:
-the referencing entry already carries the date, and git carries the history. External documents are
-hashed and linked, never stored, so nothing large accumulates.
+One script, `~/Documents/flo/bin/flo`, dispatching on the first argument. Every subcommand resolves
+its target ticket the same way: an explicit `<TICKET>` argument if the command takes one, otherwise
+read from the current directory — walking up to find a `requirements.md`, exactly like the original
+design's `find_unit()`, just now safe to call fresh on every invocation since there's no frozen
+session state to get out of sync with.
 
-### `trees/<repo-slug>/`
-A checkout for any repo that needs its own, so parallel tickets never force stash-and-rebuild. One
-subdirectory per repo, however many the ticket links. Optional — a repo whose main checkout is already
-on the right branch does not get one. Teardown removes the checkout, keeps the logs.
+### `flo new <TICKET> "<brief>"`
+Scaffolds `context.md`, `requirements.md`, `logs/`, and creates `R1` from `<brief>` — one atomic
+step, no empty-unit state to pass through. Commits the scaffold. Ends by printing the folder path;
+the installed shell function (see *Install*) `cd`s you there.
 
-## Repo registry
+### `flo new requirement "<brief>"`
+Adds the next `## Rn` block, prepended to the top of `requirements.md`, `status: proposed`. Ticket
+inferred from cwd — `requirement` is a reserved word here, exactly like the original design's
+"subcommands win" rule, so it can never collide with a ticket name. Commits its own write.
 
-`repos/<slug>.md`, one per repository, slug matching the repository's own name:
+### `flo execute [<Rn>]`
+The merged review+execute. `<Rn>` optional, defaults to the latest (topmost) requirement. If the
+target is `done`, reopens it to `active` first — no separate revise step.
 
-- **checkout path**, written `~`-relative so it survives a machine change. Repositories live
-  under `~/Documents/<repo>`
-- remote and default upstream branch
-- **check commands** and what a green result looks like
-- **bootstrap** — how to make a new checkout runnable: gitignored files to seed, dependency install
-  strategy, expected duration
-- rollback ref naming convention
-- repo-wide known hotspots, distinct from any one ticket's
+1. Build context: read `context.md` in full, the target `Rn`'s body and dated entries.
+2. **Plan call** — `claude -p` with that context and the readiness/planning instructions,
+   explicitly told not to execute. Bash writes its output into the new log's `## Plan` and prints it
+   to the terminal.
+3. **Confirm** — a real y/n prompt in your terminal. On no: log is written with `outcome: declined`,
+   nothing else happens, requirement status untouched. `requirements.md`/`context.md` are exactly as
+   editable as always — hand-edit or run `flo new requirement`/`flo ask` again, then re-run
+   `flo execute`. There's no stale state to get stuck behind; every run starts fresh from whatever's
+   on disk.
+4. **Execute call** — on yes, a second `claude -p` call, given the approved plan, with full tool
+   access to make the rollback ref, the edits, run checks, and commit in each touched repo. Bash
+   appends its output to `## Execution`/`## Checks`/`## Outcome`.
+5. Requirement status flips to `done` if Claude judged it fully resolved, stays `active` otherwise.
+   `requirements.md` gets a one-line pointer under the target `Rn` (`ran HH:MM — see logs/<ts>.md`);
+   `context.md` gets the human-readable summary.
 
-Adding a repository means adding a sibling file. No framework change.
+Ends at a local commit per touched repo, with the diff shown. Never pushes, never opens an MR.
 
-## One unit type
+### `flo ask [<Rn>] "<question>"`
+Same target resolution as `execute`. Appends `<question>` verbatim as a dated/timed entry under
+that `Rn` in `requirements.md`, then one `claude -p` call — full tool access, so it can actually
+look things up, but no plan/confirm/rollback/commit machinery, since it's understood to be
+read-only. The answer becomes a dated/timed entry in `context.md`. Reopens `done` → `active` on
+touch, same as `execute`. If something an `ask` surfaces turns out to need real changes, promote it
+with `flo execute` on that same `Rn` afterward.
 
-A ticket is a ticket. An epic spanning five months, a one-line copy fix, a Pilar support case and an
-incident ticket all get the same folder under `<TICKET-ID>/`, because the only thing they
-reliably share — and the only thing needed to name a folder — is an id.
+For anything needing images, files, or content too large for a shell argument, hand-edit
+`requirements.md` directly — the CLI never rejects a hand edit, same premise the original design
+held for `requirements.md` and `context.md` both.
 
-There is no second vocabulary for support work. A requirement covers an investigation as readily as
-a feature: `R4 · Explain why customer X's export failed on 2026-08-25` reaches `done` the same
-way a feature does, and `ruled-out` is just `dropped`. A separate `cases/` tree with its own
-`findings.md` was tried and cut — it doubled the surface to build in exchange for renaming a status.
+## Install
 
-**Nothing accommodates size.** Cost already scales with the work: a small fix is a two-line
-`requirements.md` and one iteration. A size taxonomy would add a judgement call on every ticket and
-return nothing.
+`install.sh` now also installs a shell function (not just the script) into your `.zshrc`/`.bashrc`:
 
-## Multi-repo tickets
+```sh
+flo() {
+  local out
+  out=$(~/Documents/flo/bin/flo "$@") || { echo "$out" >&2; return 1; }
+  echo "$out"
+  [ "$1" = "new" ] && [ -d "$out" ] && cd "$out"
+}
+```
 
-`context.md`'s header lists the repos. Consequences, all small by design:
-
-- a plan names the repos it touches, and their order when one depends on another — backend merged
-  before the frontend that calls it
-- checks run per repo and report separately; one red repo holds the whole iteration
-- a rollback ref per repo
-
-## Phases
-
-**Phase 1 — scaffolding.** `git init` this folder, `/flo <TICKET>` with its adoption mode,
-`/flo requirement` and `/flo commit`, plus the registry entry
-for `dashboard-web`. Verified by scaffolding
-`PROJ-1987` and you filling in real context and requirements by hand — the scaffold is only right
-if it is comfortable to write into.
-
-**Phase 2 — the loop.** `review`, `execute`, `revise`. Verified by one real iteration end to
-end — a support ticket during on-call is as valid a first iteration as a sync.
-
-**Phase 3 — repo-specific tooling, evidence-gated.** Only what a log proves is costing time.
-
-**Phase 4 — generalise.** A second registry entry and a `_template/`, extracted from what the first
-ticket actually used.
-
+Only `flo new`'s stdout is the created folder's path and nothing else — deterministic by design, so
+the function can `cd` into it without guessing. Every other subcommand's output is just echoed as
+normal. This is why the function exists rather than the raw script being called directly — a
+script run as a normal subprocess can never change its parent shell's directory, no matter what it
+prints.
 
 ## Non-goals
 
-- **`/flo approve`.** Cut. Invoking `execute` conveys the agreement; a separate step added a
-  state to keep in sync and bought nothing the hash rule and the log timestamps did not already give.
-- **A commit-type vocabulary of any kind.** Tried the conventional-commit list, then a
-  content-matched set of seven, and both were a lookup step serving a folder where the commands
-  already know what they changed. You type your message; commands write a plain description.
-- **A separate unit type for support work.** `cases/` with its own `findings.md` doubled the surface
-  to build and amounted to renaming a status. One the repo root folder, one `requirements.md`.
-- **`prompts.md` as a name.** A prompt is consumed; a requirement persists. "Prompt" names the
-  delivery mechanism, applies equally to every file here, and carries no status — so it cannot hold
-  the grep index or the state the rest of the design runs on.
-- **A size taxonomy.** Small tickets are short files, not a different mode.
-- **A separate adoption skill.** Adoption is a mode of `/flo <TICKET>`. A skill per branch of an
-  existing command is how a tool grows fourteen of them.
-- **A public remote.** A *private* remote is supported so a new machine can restore the environment
-  — see `README.md` and `install.sh`. Ticket files must never contain raw customer data,
-  credentials or PII regardless: reference the case id and link to the source system.
-- **A ticket-level done state.** Cut. Requirement statuses answer it.
-- **`/flo finalize`.** Cut. `execute` completing is done; anything unfinished stays `active`.
-- **`/flo status`.** Cut. The top of each journal and the newest log already answer it.
-- **Iteration types.** A `sync`/`feature`/`fix` enum sounded structured but nothing branched on it.
-  The log's one-line title does the only real job it did, which was making history scannable.
-- **A target cadence, or a declared integration strategy field.** Nothing read either. The measured
-  interval belongs in the log; how a branch integrates is a fact for `context.md`, or scope for a
-  requirement if it becomes contentious.
-- **A separate id per recurring task.** Standing requirements are reopened, not re-created.
-- **Rewriting your prose.** See *Who writes what*. Structure only, never wording.
-- **Parsing intent from chat.** `requirement` takes a summary and scaffolds; you write the body.
-- **Validating hand edits.** Normalise instead. A format a human cannot violate gets abandoned.
-- **Storing external documents in ticket folders.** Hash and link.
-- **Pushing or opening MRs.** `execute` ends at a local commit.
-- **Autonomous iteration.** A command that cannot reach a human stops.
+Carried forward from the original design, still true:
+
+- **`/flo approve` as a separate command.** Still cut — the y/n prompt inside `execute` is the
+  approval, no separate command or status to keep in sync.
+- **A commit-type vocabulary.** Still true — every command writes a plain one-line description of
+  what it did.
+- **A separate unit type for support work.** Still true — a ticket is a ticket, `R4 · Explain why
+  customer X's export failed` reaches `done` the same way a feature does. `flo ask` is not a
+  second unit type; it's sugar for `flo new requirement` immediately followed by `flo execute`.
+- **A separate `findings.md`.** Still cut, for the same reason as before — `requirements.md` is
+  already "what was asked," `context.md` is already "what was found." A third file would duplicate
+  one of them.
+- **Pushing or opening MRs.** Still `execute`'s hard boundary.
+- **Autonomous iteration.** Still true in spirit, refined: the CLI still cannot proceed past a
+  judgment call it can't resolve — but "reach a human" now means a real terminal prompt inside one
+  `flo execute` invocation, not a chat message in a separate session.
+
+New, specific to this revision:
+
+- **`requirements-hash` / the review-then-execute gate.** Cut. It existed to guard the gap between
+  a separate `review` writing a plan and a later, separate `execute` acting on it — a gap where
+  `requirements.md` could drift in between. Merging them into one `execute` invocation removes the
+  gap the hash-check existed to guard.
+- **`flo revise` as a separate command.** Cut. Its two jobs — reopening `done` → `active`, and
+  recording what's different this time — are now just: `execute`/`ask` reopen automatically on
+  touch, and "what's different" is whatever you already put in `requirements.md` via `flo ask` or a
+  hand edit before running `execute` again.
+- **`flo commit`.** Cut. It existed to give your hand edits to `requirements.md`/`context.md` a
+  home to commit into; with the header tables gone and every CLI command committing its own writes
+  immediately, there's materially less hand-editing left needing a separate commit step. Remaining
+  hand edits are your own `git commit` when you want one — no framework ceremony for it.
+- **`flo-capture` / transcript mining.** Cut, not replaced. See *Why this revision*.
+- **The Claude Code interactive skill.** Retired. `~/.claude/skills/flo/` no longer has a job — the
+  CLI doesn't need an interactive chat to run in, and doesn't benefit from one.
 
 ## Known risks
 
-Nothing here blocks Phase 1; all five are things to watch rather than design further.
-
-1. **`normalise` is the only command that rewrites a file you own.** Commits make it recoverable,
-   but it should still stay conservative — reorder and fill fields, never restructure prose.
-2. **Adopted requirements are inferences.** They are marked `drafted-by: adopt` and blocked from
-   scope until confirmed, because the failure mode is quiet: I read a branch, guess at intent, and
-   then treat my own guess as your requirement.
-3. **`review`'s readiness check may produce noise.** "Too vague to check" is a judgement I will apply
-   inconsistently, and a gate that cries wolf gets ignored, which silently removes the gate. If that
-   happens in Phase 2, the fix is to narrow it to mechanical checks only — missing headline, hash
-   drift, contradictory ids — and drop the opinion about vagueness.
-4. **Time-critical work sits badly with a deliberate review gate.** During an incident, "here is my
-   plan, approve it" is friction. The unit is generic, so an incident ticket can be tracked from day
-   one, but the loop may want collapsing for that case — log written after the fact rather than
-   before. Worth deciding from one real on-call ticket, not in advance.
-5. **The scaffold is unproven against real writing.** Five drafts of design, zero lines of skill. The
-   question Phase 1 exists to answer is whether `requirements.md` and `context.md` are comfortable to
-   write into, and that cannot be settled on paper.
+1. **`claude -p`'s permission model for the two headless calls needs a real decision, not a
+   default.** The plan call should almost certainly be read-only-safe by construction (it's told
+   not to execute), but the execute call needs write access to target repos and possibly to
+   sensitive read paths (LogHub production logs). This wants a deliberate scoped permission mode,
+   decided in the implementation plan — not inherited by accident from whatever the interactive
+   session used to have.
+2. **Repo inference from prose is unproven at scale.** One ticket, one repo found from one sentence,
+   worked fine. A ticket touching three repos with sparser prose might not resolve as cleanly —
+   worth watching, not worth building a structured fallback for until a real case proves it's
+   needed.
+3. **The y/n prompt assumes a human is watching in real time.** If `flo execute` is ever run from
+   something other than an attended terminal (cron, CI), the prompt has no one to answer it. Out of
+   scope for now — this design is for a person at a terminal, not unattended automation.
