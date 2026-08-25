@@ -36,7 +36,14 @@ def transcripts_for(cwd):
     return sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime) if d.is_dir() else []
 
 
+COMMAND_TAGS = re.compile(
+    r'<command-name>([^<]+)</command-name>\s*(?:<command-args>([^<]*)</command-args>)?', re.S)
+
+
 def human_events(path, since):
+    """Yields (ts, prompt_id, kind, body). prompt_id ties every command/answer back to the exact
+    human turn that produced it — it's how group_events() knows where one entry ends and the next
+    begins, instead of guessing from adjacency."""
     out = []
     with open(path, errors="replace") as fh:
         for line in fh:
@@ -47,6 +54,7 @@ def human_events(path, since):
             ts = d.get("timestamp", "")
             if not ts or ts <= since:
                 continue
+            pid = d.get("promptId") or ts
             msg = d.get("message") or {}
             c = msg.get("content")
             blocks = c if isinstance(c, list) else ([{"type": "text", "text": c}] if isinstance(c, str) else [])
@@ -55,7 +63,15 @@ def human_events(path, since):
                     continue
                 if b.get("type") == "text" and d.get("type") == "user":
                     t = (b.get("text") or "").strip()
-                    if not t or t.startswith("<") or "system-reminder" in t[:200]:
+                    if not t:
+                        continue
+                    cmd = COMMAND_TAGS.search(t)
+                    if cmd:
+                        # A typed slash command, e.g. "/flo review" — reconstruct it instead of
+                        # dropping it as generic "<...>" noise; it's the human's real words.
+                        out.append((ts, pid, "said", f"{cmd.group(1)} {cmd.group(2) or ''}".strip()))
+                        continue
+                    if t.startswith("<") or "system-reminder" in t[:200]:
                         continue
                     if t.startswith("(Re-invocation of "):
                         # Fixed harness boilerplate on every re-run of an already-loaded skill —
@@ -64,16 +80,16 @@ def human_events(path, since):
                     if "ARGUMENTS:" in t:
                         arg = t.split("ARGUMENTS:")[-1].strip()
                         if arg:
-                            out.append((ts, "command", arg))
+                            out.append((ts, pid, "command", arg))
                     else:
-                        out.append((ts, "said", t))
+                        out.append((ts, pid, "said", t))
                 elif b.get("type") == "tool_result":
                     cc = b.get("content")
                     txt = cc if isinstance(cc, str) else "".join(
                         x.get("text", "") for x in cc if isinstance(x, dict)) if isinstance(cc, list) else ""
                     if txt.startswith("Your questions have been answered:"):
                         for q, a in re.findall(r'"([^"]+)"="([^"]*)"', txt):
-                            out.append((ts, "answered", f"{a}\n\n(asked: {q})"))
+                            out.append((ts, pid, "answered", f"{a}\n\n(asked: {q})"))
     return out
 
 
@@ -112,15 +128,16 @@ def insert_entry(text, rid, date, label, body):
 
 
 def group_events(events):
-    """One entry per human turn, not per transcript line. A 'said' starts a new group; every
-    'command' (a Skill invocation echoing back my own paraphrase) and 'answered' (the human's
-    reply to a question I asked) that follows, up to the next 'said', rolls into that same group
-    instead of getting its own heading. 'said' and 'answered' are the human's actual words, so
-    they stay quoted; 'command' is my paraphrase, so it renders unquoted."""
+    """One entry per prompt cycle, not per transcript line. Events share a prompt_id when they
+    came from the same human turn, so grouping on it (rather than guessing from adjacency) is
+    exact — it doesn't matter whether that turn had natural-language text, a bare slash command,
+    or nothing at all before the commands/answers that followed it. 'said' and 'answered' are the
+    human's actual words, so they stay quoted; 'command' (a Skill invocation echoing back my own
+    paraphrase) renders unquoted."""
     groups, cur = [], None
-    for ts, kind, body in events:
-        if kind == "said" or cur is None:
-            cur = {"ts": ts, "parts": []}
+    for ts, pid, kind, body in events:
+        if cur is None or cur["pid"] != pid:
+            cur = {"ts": ts, "pid": pid, "parts": []}
             groups.append(cur)
         cur["parts"].append(("quoted" if kind in ("said", "answered") else "plain", body))
     return groups
@@ -192,7 +209,8 @@ def main():
         events += human_events(t, since)
     if not events:
         return 0
-    events.sort()
+    events.sort(key=lambda e: e[0])   # by ts only — a full-tuple sort would use kind as a
+                                       # tiebreaker on same-ts entries and scramble their order
     last_ts = events[-1][0]
     groups = group_events(events)
 
