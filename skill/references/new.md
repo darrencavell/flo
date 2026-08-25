@@ -37,6 +37,10 @@ or span several. Ticket ids live in `context.md`'s header table.
    authoritative while being nobody's decision.
 4. Commit: `git -C $WF add <UNIT> && git commit -m "scaffold <UNIT>"`
 5. Tell the user which files to fill in.
+6. **If this session's cwd is not `$WF/<UNIT>`**, say so plainly and give the exact command —
+   don't just flag it. A session can't relocate itself mid-run (see SKILL.md), so `Stop`-hook
+   capture will silently write into the wrong project's transcript until they start a fresh one
+   from the right place: `cd $WF/<UNIT> && claude`.
 
 ## Templates
 

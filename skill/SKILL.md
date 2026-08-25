@@ -78,3 +78,10 @@ recently modified unit. If two are plausible, ask.
 **One command per chat is the intended usage** — all state is on disk, so a fresh session costs only
 this file plus one reference. If the cwd is not inside the unit, say so: capture is keyed on the
 working directory and will silently record into the wrong project otherwise.
+
+**A session cannot relocate itself.** Its `~/.claude/projects/<...>` transcript directory is fixed
+at launch from the cwd `claude` was started in — no tool, hook, or slash command changes it
+mid-session, and there is no relaunch/`--cwd` mechanism. So when the cwd isn't inside the unit
+(freshly scaffolded or otherwise), don't just warn — give the exact command to run in a new
+terminal: `cd ~/Documents/flo/workflows/<unit> && claude`. Capture will silently write into the
+wrong project until they do.
