@@ -107,6 +107,22 @@ def insert_entry(text, rid, date, label, body):
     return out
 
 
+def merge_said_command(events):
+    """A Skill invocation echoes its args back as a synthetic 'command' turn right after the
+    human's real 'said' turn. That command text is the assistant's paraphrase, not the human's
+    words — merge the pair into one entry so only the human's line is quoted."""
+    merged, i = [], 0
+    while i < len(events):
+        ts, kind, body = events[i]
+        if kind == "said" and i + 1 < len(events) and events[i + 1][1] == "command":
+            merged.append((ts, "said+command", (body, events[i + 1][2])))
+            i += 2
+        else:
+            merged.append((ts, kind, body))
+            i += 1
+    return merged
+
+
 def reopen(text, rid):
     """A revised requirement is active again. `done` is not terminal."""
     m = section(text, rid)
@@ -174,6 +190,8 @@ def main():
     if not events:
         return 0
     events.sort()
+    last_ts = events[-1][0]
+    events = merge_said_command(events)
 
     req_path = unit / "requirements.md"
     text = req_path.read_text()
@@ -185,12 +203,16 @@ def main():
 
     for ts, kind, body in events:
         dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(TZ)
-        label = dt.strftime("%I:%M %p GMT+7") + {"command": " — command", "said": "",
-                                                       "answered": " — answer"}[kind]
-        text = insert_entry(text, rid, dt.strftime("%Y-%m-%d"), label,
-                            "\n".join("> " + l for l in body.splitlines()))
+        suffix = " — answer" if kind == "answered" else ""
+        label = dt.strftime("%I:%M %p GMT+7") + suffix
+        if kind == "said+command":
+            said, command = body
+            entry_body = "\n".join("> " + l for l in said.splitlines()) + "\n\n" + command
+        else:
+            entry_body = "\n".join("> " + l for l in body.splitlines())
+        text = insert_entry(text, rid, dt.strftime("%Y-%m-%d"), label, entry_body)
     req_path.write_text(text)
-    state.write_text(events[-1][0])
+    state.write_text(last_ts)
     print(f"flo-capture: {len(events)} turn(s) -> {rid}")
     return 0
 
