@@ -57,6 +57,10 @@ def human_events(path, since):
                     t = (b.get("text") or "").strip()
                     if not t or t.startswith("<") or "system-reminder" in t[:200]:
                         continue
+                    if t.startswith("(Re-invocation of "):
+                        # Fixed harness boilerplate on every re-run of an already-loaded skill —
+                        # carries no information the human typed, just noise around the real turn.
+                        continue
                     if "ARGUMENTS:" in t:
                         arg = t.split("ARGUMENTS:")[-1].strip()
                         if arg:
