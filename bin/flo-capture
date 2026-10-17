@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
-"""Append the human's turns from the Claude Code session transcript into requirements.md.
+"""Append the human's turns from the Claude Code session transcript into context.md.
 
 Deterministic by design: reads the session record rather than relying on anyone remembering.
 Idempotent — a state file tracks the last captured timestamp, so nothing is duplicated.
 
   flo-capture [unit-dir]                 capture new turns
-  flo-capture --target R1 [unit-dir]     aim capture at R1, reopen it, scaffold a block
 
 INSERT-ONLY BY DESIGN. Entries always arrive newest, and newest goes on top, so the insertion point
 is always deterministic and existing content is never re-rendered. An earlier version parsed the
-whole requirement and rebuilt it, which silently dropped text between a #### date and its first
-##### time. Inserting cannot lose what it never touches.
+whole requirement and rebuilt it, which silently dropped text; inserting cannot lose what it never
+touches.
+
+There is no --target and no requirement id any more: there is one record file per ticket, and this
+appends to it like `flo ask` does. The entry format comes from bin/flo itself rather than being
+re-implemented here — those headings are the index every preamble is built from, so two writers
+disagreeing about their shape would quietly break the thing that keeps a run cheap.
 
 Exits 0 and does nothing when there is no unit, no transcript, or nothing new — it runs from a
 Stop hook and must never break a session.
 """
-import json, os, re, sys, datetime, pathlib
+import importlib.machinery, importlib.util, json, os, re, sys, datetime, pathlib
 
 WF = pathlib.Path.home() / "Documents/flo/workflows"
 PROJECTS = pathlib.Path.home() / ".claude/projects"
 TZ = datetime.timezone(datetime.timedelta(hours=7))
 
+_loader = importlib.machinery.SourceFileLoader("flo", str(pathlib.Path(__file__).with_name("flo")))
+flo = importlib.util.module_from_spec(importlib.util.spec_from_loader("flo", _loader))
+_loader.exec_module(flo)   # add_entry/headline/quote — one entry format, one place to change it
+
 
 def find_unit(start):
     for p in [start, *start.parents]:
-        if p.parent == WF and (p / "requirements.md").exists():
+        if p.parent == WF and (p / "context.md").exists():
             return p
     return None
 
@@ -71,6 +79,11 @@ def human_events(path, since):
                         # dropping it as generic "<...>" noise; it's the human's real words.
                         out.append((ts, pid, "said", f"{cmd.group(1)} {cmd.group(2) or ''}".strip()))
                         continue
+                    if t.startswith(flo.PROMPT_MARK):
+                        # flo's own prompt to `claude -p`, not a human turn. Its runs share this
+                        # ticket's project directory, so without the marker their preambles get
+                        # captured back into the file they were built from.
+                        continue
                     if t.startswith("<") or "system-reminder" in t[:200]:
                         continue
                     if t.startswith("(Re-invocation of "):
@@ -93,40 +106,6 @@ def human_events(path, since):
     return out
 
 
-def section(text, rid):
-    """The span of one requirement, from its ### line to the next one (or EOF)."""
-    return re.search(rf'^### {rid} · .*?(?=^### R|\Z)', text, re.M | re.S)
-
-
-def ids_in(text):
-    return re.findall(r'^### (R\d+) ·', text, re.M)
-
-
-def insert_entry(text, rid, date, label, body):
-    """Insert one timestamped entry at the top of its date, creating the date heading if needed.
-
-    Pure insertion: every existing character is preserved, only new text is spliced in.
-    """
-    m = section(text, rid)
-    seg = m.group(0).rstrip("\n")
-    entry = f"##### {label}\n{body}".rstrip()
-    dh = f"#### {date}"
-    at = re.search(rf'^{re.escape(dh)}[ \t]*$', seg, re.M)
-    if at:                                   # existing date -> newest time goes right below it
-        cut = at.end()
-        seg = seg[:cut] + "\n\n" + entry + seg[cut:]
-    else:                                    # new date -> above any older date, below the body
-        first = re.search(r'^#### \d{4}-\d{2}-\d{2}\s*$', seg, re.M)
-        cut = first.start() if first else len(seg) + 1
-        seg = seg[:cut].rstrip("\n") + "\n\n" + dh + "\n\n" + entry + "\n\n" + seg[cut:].lstrip("\n")
-    seg = seg.rstrip("\n") + "\n"
-    out = text[:m.start()] + seg + "\n" + text[m.end():]
-    lost = [l.strip() for l in m.group(0).splitlines() if l.strip() and l.strip() not in out]
-    if lost:
-        raise RuntimeError(f"refusing to write — would lose {len(lost)} line(s): {lost[0][:70]!r}")
-    return out
-
-
 def group_events(events):
     """One entry per prompt cycle, not per transcript line. Events share a prompt_id when they
     came from the same human turn, so grouping on it (rather than guessing from adjacency) is
@@ -143,64 +122,13 @@ def group_events(events):
     return groups
 
 
-def reopen(text, rid):
-    """A revised requirement is active again. `done` is not terminal."""
-    m = section(text, rid)
-    seg, today = m.group(0), datetime.datetime.now(TZ).strftime("%Y-%m-%d")
-    new = re.sub(r'^- status: \w+', '- status: active', seg, count=1, flags=re.M)
-    new = re.sub(r'· updated: \d{4}-\d{2}-\d{2}', f'· updated: {today}', new, count=1)
-    return text[:m.start()] + new + text[m.end():], ('- status: active' in new and new != seg)
-
-
-def set_target(unit, rid):
-    req_path = unit / "requirements.md"
-    text = req_path.read_text()
-    rid = rid.upper()
-    if rid not in ids_in(text):
-        print(f"flo-capture: no such requirement {rid}. Present: {', '.join(ids_in(text)) or 'none'}",
-              file=sys.stderr)
-        return 1
-    (unit / ".capture-target").write_text(rid)
-
-    text, flipped = reopen(text, rid)
-    now = datetime.datetime.now(TZ)
-    date, label = now.strftime("%Y-%m-%d"), now.strftime("%I:%M %p GMT+7")
-    fresh = not re.search(rf'^#### {date}\s*$', section(text, rid).group(0), re.M)
-    text = insert_entry(text, rid, date, label, "")
-    req_path.write_text(text)
-
-    print(f"flo-capture: capturing into {rid}"
-          + (" — reopened to active" if flipped else "")
-          + (f" — new date {date}" if fresh else "")
-          + f" — block ready at {label}")
-    return 0
-
-
-def resolve_target(unit, text):
-    aim = unit / ".capture-target"
-    if aim.exists():
-        rid = aim.read_text().strip().upper()
-        if rid in ids_in(text):
-            return rid
-        aim.unlink()
-    active = re.findall(r'^### (R\d+) · .*\n- status: active', text, re.M)
-    return active[0] if len(active) == 1 else None
 
 
 def main():
-    args = sys.argv[1:]
-    aim = None
-    if args and args[0] == "--target":
-        if len(args) < 2:
-            print("flo-capture: --target needs a requirement id", file=sys.stderr)
-            return 1
-        aim, args = args[1], args[2:]
-    start = pathlib.Path(args[0]).resolve() if args else pathlib.Path.cwd()
+    start = pathlib.Path(sys.argv[1]).resolve() if sys.argv[1:] else pathlib.Path.cwd()
     unit = find_unit(start)
     if not unit:
         return 0
-    if aim:
-        return set_target(unit, aim)
 
     state = unit / ".capture-state"
     since = state.read_text().strip() if state.exists() else ""
@@ -214,23 +142,19 @@ def main():
     last_ts = events[-1][0]
     groups = group_events(events)
 
-    req_path = unit / "requirements.md"
-    text = req_path.read_text()
-    rid = resolve_target(unit, text)
-    if not rid:
-        print("flo-capture: no target set and no single active requirement — "
-              "run `flo-capture --target R<n>` first; nothing written.", file=sys.stderr)
-        return 0
-
+    cf = unit / "context.md"
+    text = cf.read_text()
     for g in groups:
         dt = datetime.datetime.fromisoformat(g["ts"].replace("Z", "+00:00")).astimezone(TZ)
         label = dt.strftime("%I:%M %p GMT+7")
-        rendered = ["\n".join("> " + l for l in body.splitlines()) if style == "quoted" else body
+        rendered = [flo.quote(body) if style == "quoted" else body
                     for style, body in g["parts"]]
-        text = insert_entry(text, rid, dt.strftime("%Y-%m-%d"), label, "\n\n".join(rendered))
-    req_path.write_text(text)
+        body = "\n\n".join(rendered)
+        text = flo.add_entry(text, dt.strftime("%Y-%m-%d"),
+                             f"{label} · note · {flo.headline(body)}", body)
+    cf.write_text(text)
     state.write_text(last_ts)
-    print(f"flo-capture: {len(events)} turn(s) -> {rid}")
+    print(f"flo-capture: {len(events)} turn(s) -> context.md")
     return 0
 
 

@@ -41,6 +41,45 @@ fi
 mkdir -p "$REPO/repos" "$REPO/workflows" "$REPO/tickets"
 echo "ok    repos/ and workflows/ present"
 
+chmod +x "$REPO/bin/flo" "$REPO/bin/flo-capture" "$REPO/bin/flo-migrate"
+
+# shell wrapper for bin/flo — a plain subprocess can't cd its parent shell, so `flo new`
+# needs a function in the rc file to do that after the script returns the new path.
+MARK_START="# >>> flo cli >>>"
+MARK_END="# <<< flo cli <<<"
+RCFILE="${FLO_RCFILE:-$HOME/.zshrc}"
+BLOCK="$MARK_START
+flo() {
+  # only 'new' needs its stdout captured (to cd into the printed path) — every other
+  # subcommand streams straight through so live progress/answers aren't held back until
+  # the whole command finishes and reordered behind whatever else printed meanwhile.
+  if [ \"\$1\" = \"new\" ]; then
+    local out
+    out=\$(\"$REPO/bin/flo\" \"\$@\") || { echo \"\$out\" >&2; return 1; }
+    echo \"\$out\"
+    [ -d \"\$out\" ] && cd \"\$out\"
+  else
+    \"$REPO/bin/flo\" \"\$@\"
+  fi
+}
+$MARK_END"
+
+# Marker-delimited and always rewritten, not just "append if missing" — otherwise editing the
+# wrapper here would silently stop propagating to already-installed machines on re-run.
+if [ -f "$RCFILE" ] && grep -qF "$MARK_START" "$RCFILE"; then
+  if sed -n "/^$MARK_START\$/,/^$MARK_END\$/p" "$RCFILE" | diff -q - <(printf '%s\n' "$BLOCK") >/dev/null 2>&1; then
+    echo "ok    flo() shell function already up to date in $RCFILE"
+  else
+    sed -i.bak "/^$MARK_START\$/,/^$MARK_END\$/d" "$RCFILE"
+    printf '\n%s\n' "$BLOCK" >> "$RCFILE"
+    rm -f "$RCFILE.bak"
+    echo "ok    flo() shell function updated in $RCFILE — restart your shell (or 'source $RCFILE')"
+  fi
+else
+  printf '\n%s\n' "$BLOCK" >> "$RCFILE"
+  echo "ok    flo() shell function appended to $RCFILE — restart your shell (or 'source $RCFILE')"
+fi
+
 echo
 echo "Registered repositories:"
 shopt -s nullglob
