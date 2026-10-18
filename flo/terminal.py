@@ -22,7 +22,7 @@ QUESTION_BAR = "\033[43;30;1m"       # yellow: stop, this needs you
 # color, because tinted code is unreadable.
 ROLES = {
     "you":    ("you   ", "\033[1;33m", "\033[33m"),
-    "claude": ("claude", "\033[1;36m", ""),
+    "agent":  ("agent ", "\033[1;36m", ""),
     "think":  ("think ", "\033[35m", DIM),
     "call":   ("call  ", "\033[1;34m", ""),
     "result": ("result", "\033[34m", DIM),

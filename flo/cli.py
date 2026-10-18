@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config, record, runner, sync, terminal
+from . import agents, config, record, runner, sync, terminal
 from .terminal import die
 
 HELP = {
@@ -17,10 +17,10 @@ HELP = {
 flo: every agent chat in one repo, and one command for working a ticket.
 
 usage:
-  flo [-m <model>] [<NAME>] ["<anything>"]   ask or change something; read-only unless you approve
+  flo [-a <agent>] [-m <model>] [<NAME>] ["<anything>"]   ask or change; read-only unless you approve
   flo new <NAME> ["<brief>"]      start a ticket folder and cd into it (optional: flo <NAME> does it)
   flo brief [<NAME>]              print what an agent should know before working the ticket
-  flo config [<key> <value>]      show or change settings, such as the model
+  flo config [<key> <value>]      show or change settings: agent, model, summary_model
   flo sync [--summarize]          record agent sessions into the repo (hooks run this for you)
   flo clip                        save the clipboard image into the ticket and print a reference
   flo help [<command>]            this text, or one command's
@@ -34,14 +34,18 @@ examples:
   flo PROJ-2041 "why does the invoice export POST return 409?"
   flo billing-portal-migration-create-invoice-pdf-export "where do we start?"
   flo -m opus PROJ-2041 "review the whole approach"
+  flo -a cursor PROJ-2041 "same question, through cursor-agent"
   flo "make the summary card sticky on the settings page"   (inside a ticket or branch)
-  flo config model opus
+  flo config agent cursor
 
-environment: FLO_MODEL / FLO_SUMMARY_MODEL override config.toml for one shell
+Chats from Claude Code, Cursor (IDE and cursor-agent) and Codex are all recorded; -a picks which
+agent runs flo's own calls (claude or cursor).
+
+environment: FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL override config.toml for one shell
              FLO_VERBOSE=0 clips terminal output
              FLO_TICKET_PREFIXES=ABC,XYZ adds ticket prefixes recognised in chat text""",
     "run": """\
-usage: flo [-m <model>] [<NAME>] ["<anything>"]
+usage: flo [-a <agent>] [-m <model>] [<NAME>] ["<anything>"]
 
 <NAME> counts as a ticket when it already exists, is a ticket id, or contains - _ . or a digit, so
 `flo why does it fail` stays a question. A plain-word ticket is made with: flo new <word>.
@@ -55,19 +59,26 @@ examples:
   flo "add a unit test for the 409 case"        (ticket from the folder or branch you are in)
   flo PROJ-2041                              (opens $EDITOR for the text)
   flo PROJ-2041 < notes.md                   (text from a file)
-  flo -m opus my-spike "is this design sound?"  (model for this run only)""",
+  flo -m opus my-spike "is this design sound?"  (model for this run only)
+  flo -a cursor my-spike "try it with cursor"   (agent for this run only)
+
+Read-only is enforced by the agent: Claude gets no Edit/Write tools, Cursor runs in --mode ask.""",
     "config": """\
 usage: flo config [<key> <value>]
 
 Settings live in config.toml at the repo root, committed so every machine shares them.
-  model           flo's own calls                default: sonnet
-  summary_model   session summaries (flo sync)   default: haiku
-A run's model is, first match wins: flo -m <model>, FLO_MODEL, config.toml, the default.
+  agent           runs flo's calls and summaries: claude or cursor     default: claude
+  model           flo's own calls        default: sonnet on claude, the agent's own elsewhere
+  summary_model   session summaries      default: haiku on claude, the agent's own elsewhere
+First match wins: a flag (-a, -m), FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL, config.toml, default.
+Model names are per agent (claude: sonnet, opus; cursor: see cursor-agent --list-models), so
+set model again after switching agent. An empty value goes back to the default.
 
 examples:
   flo config                     (show current values and where each comes from)
   flo config model opus
-  flo config summary_model sonnet""",
+  flo config agent cursor
+  flo config model ""            (back to the default)""",
     "new": """\
 usage: flo new <NAME> ["<brief>"]
 
@@ -131,6 +142,16 @@ def resolve_ticket_or_die(explicit=None):
         die("no ticket here. Name one (flo PROJ-1234 \"...\" or flo my-topic \"...\"), cd into "
             "workflows/<name>, or check out a branch that carries the ticket id.")
     return name
+
+
+def runnable_agent_or_die(name):
+    agent = agents.named(name)
+    if not agent:
+        die(f"unknown agent '{name}'. flo can run: {', '.join(agents.runnable_names())}")
+    if not getattr(agent, "RUNNABLE", True):
+        die(f"{name} chats are recorded, but flo cannot run calls through {name} yet. "
+            f"Use one of: {', '.join(agents.runnable_names())}")
+    return agent
 
 
 def check_name(name):
@@ -205,17 +226,17 @@ def cmd_sync(args):
 def cmd_config(args):
     reject_unknown_flags("config", args)
     if not args:
-        stored = config.load()
-        for key in config.DEFAULTS:
-            env = os.environ.get(config.ENVIRONMENT[key], "").strip()
-            source = (f"from {config.ENVIRONMENT[key]}" if env
-                      else "from config.toml" if stored[key] != config.DEFAULTS[key] else "default")
-            print(f"{key} = {env or stored[key]}   ({source})")
+        for key in config.KEYS:
+            value, source = config.lookup(key)
+            print(f"{key} = {value or '-'}   ({source})")
         return
-    if len(args) != 2 or args[0] not in config.DEFAULTS:
-        die(f"usage: flo config <key> <value>, keys: {', '.join(config.DEFAULTS)}")
-    config.set_value(*args)
-    print(f"{args[0]} = {args[1]} (saved to config.toml and committed)")
+    if len(args) != 2 or args[0] not in config.KEYS:
+        die(f"usage: flo config <key> <value>, keys: {', '.join(config.KEYS)}")
+    key, value = args
+    if key == "agent" and value:
+        runnable_agent_or_die(value)
+    config.set_value(key, value)
+    print(f"{key} = {value or '(default)'} (saved to config.toml and committed)")
 
 
 def cmd_clip(args):
@@ -236,7 +257,7 @@ You are running `flo` for ticket {ticket}. Your cwd is the ticket folder. Reposi
 (checkout path, checks, hotspots) are in {repos}/*.md. An `assets/...` path is a real file \
 relative to your cwd, a pasted screenshot: Read it, it is part of what was asked.
 
-You have Read/Grep/Glob/Bash and no Edit/Write: investigate and answer, never change anything.
+This call is read-only: investigate and answer, never change anything.
 If the request needs files changed, give the answer so far, then a plan as markdown (readiness \
 findings, what is in scope, what is deferred and why, risk), then a line of exactly CHANGES_NEEDED.
 End with a final line of exactly:
@@ -290,13 +311,21 @@ def write_log(path, outcome, request, plan, execution=""):
 
 def cmd_run(args):
     """The one command: read-only answer, and a write call only after a human approves a plan."""
-    model_override = None
-    if args and args[0] in ("-m", "--model"):
+    overrides = {}
+    while args and args[0] in ("-a", "--agent", "-m", "--model"):
         if len(args) < 2:
-            die("-m needs a model, such as: flo -m opus \"...\"")
-        model_override, args = args[1], args[2:]
+            die(f"{args[0]} needs a value, such as: flo -a cursor -m opus \"...\"")
+        overrides["agent" if args[0] in ("-a", "--agent") else "model"] = args[1]
+        args = args[2:]
     reject_unknown_flags("flo", args)
-    model = config.get("model", model_override)
+    agent = runnable_agent_or_die(config.get("agent", overrides.get("agent")))
+    if "model" in overrides:
+        model = overrides["model"]
+    elif agent.NAME != config.get("agent"):
+        # -a switched agent for this run: the configured model names a model of the other agent.
+        model = config.MODEL_DEFAULTS.get(agent.NAME, {}).get("model")
+    else:
+        model = config.get("model")
     explicit = args[0] if args and looks_like_ticket(args[0]) else None
     name = resolve_ticket_or_die(explicit)
     with record.locked():
@@ -310,9 +339,10 @@ def cmd_run(args):
     on_answer = record_answer_to(folder)
     shared = {"ticket": name, "repos": record.REPOS, "text": text, "need_input": runner.NEED_INPUT_RULE}
 
-    terminal.status(f"flo: working on {name} with {model}... (live trace: tail -f {trace})")
+    terminal.status(f"flo: working on {name} with {agent.NAME} ({model or 'default model'})... "
+                    f"(live trace: tail -f {trace})")
     answer, error = runner.run_until_answered(
-        ANSWER_PROMPT.format(brief=record.brief(name), **shared), folder, runner.READ_TOOLS,
+        agent, ANSWER_PROMPT.format(brief=record.brief(name), **shared), folder, False,
         [str(record.ROOT)], trace, model, on_answer, folder / "assets")
     if answer is None:
         die(f"the call failed:\n{error}")
@@ -343,9 +373,9 @@ def cmd_run(args):
         with record.locked(f"change-{name}", wait=False):
             terminal.status(f"flo: making the changes... (live trace: tail -f {trace})")
             result, error = runner.run_until_answered(
-                CHANGE_PROMPT.format(brief=record.brief(name), plan=body, **shared), folder,
-                runner.WRITE_TOOLS, [str(record.ROOT), *repo_checkouts()], trace, model,
-                on_answer, folder / "assets")
+                agent, CHANGE_PROMPT.format(brief=record.brief(name), plan=body, **shared), folder,
+                True, [str(record.ROOT), *repo_checkouts()], trace, model, on_answer,
+                folder / "assets")
     except BlockingIOError:
         die(f"another flo run is already changing files for {name}. Wait for it, then rerun.")
     if result is None:

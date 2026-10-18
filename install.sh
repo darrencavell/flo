@@ -15,6 +15,7 @@ fi
 chmod +x "$FLO"
 
 # --- skill and slash command ------------------------------------------------------------
+# Claude Code and Cursor both read skills from ~/.claude/skills, so one link reaches both.
 mkdir -p "$HOME/.claude/skills" "$HOME/.claude/commands"
 if [ "$(readlink "$HOME/.claude/skills/flo" 2>/dev/null)" != "$REPO/skill" ]; then
   if [ -e "$HOME/.claude/skills/flo" ] && [ ! -L "$HOME/.claude/skills/flo" ]; then
@@ -79,9 +80,41 @@ json.dump(settings, open(path, "w"), indent=2)
 PY
 echo "ok    Claude hooks: Stop -> flo sync, SessionStart -> flo brief"
 
-# --- LaunchAgent: summaries every 15 minutes -------------------------------------------------------
+# Cursor: a user-level stop hook in ~/.cursor/hooks.json (schema version 1), so a Cursor chat is
+# recorded the moment it ends. Other hooks in the file are kept.
+if [ -d "$HOME/.cursor" ]; then
+  python3 - "$HOME/.cursor/hooks.json" "$REPO" "$FLO" <<'PY'
+import json, os, sys
+path, repo, flo = sys.argv[1:]
+config = json.load(open(path)) if os.path.exists(path) else {}
+config.setdefault("version", 1)
+hooks = config.setdefault("hooks", {})
+hooks["stop"] = [h for h in hooks.get("stop", []) if repo not in h.get("command", "")]
+hooks["stop"].append({"command": f"{flo} sync --quiet", "timeout": 30})
+json.dump(config, open(path, "w"), indent=2)
+PY
+  echo "ok    Cursor hook: stop -> flo sync (Cursor reads the flo skill from ~/.claude/skills)"
+fi
+
+# Codex: no @import in AGENTS.md, so BRAIN.md is copied into a marker block (rerun after editing
+# it), and the skill is linked where Codex looks for user skills. Skipped until Codex is installed.
+if [ -d "$HOME/.codex" ]; then
+  replace_block "$HOME/.codex/AGENTS.md" "flo brain" "$(cat "$REPO/BRAIN.md")"
+  mkdir -p "$HOME/.codex/skills"
+  ln -sfn "$REPO/skill" "$HOME/.codex/skills/flo"
+  echo "ok    Codex: BRAIN.md in ~/.codex/AGENTS.md, skill linked"
+else
+  echo "skip  Codex not installed (rerun this script after installing it)"
+fi
+
+# --- LaunchAgent: every agent's sessions, and summaries, every 5 minutes ------------------------------
+# The one trigger that works for every agent, hooks or not. The PATH carries the agent CLIs
+# (claude, cursor-agent) that summaries run through.
 PLIST="$HOME/Library/LaunchAgents/com.flo.sync.plist"
-CLAUDE_DIR="$(dirname "$(command -v claude)")"
+AGENT_PATH="$HOME/.local/bin"
+for cli in claude cursor-agent codex; do
+  command -v "$cli" >/dev/null && AGENT_PATH="$AGENT_PATH:$(dirname "$(command -v "$cli")")"
+done
 mkdir -p "$HOME/Library/LaunchAgents" "$REPO/.flo"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -92,8 +125,8 @@ cat > "$PLIST" <<EOF
   <key>ProgramArguments</key>
   <array><string>$FLO</string><string>sync</string><string>--summarize</string><string>--quiet</string></array>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>$CLAUDE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>StartInterval</key><integer>900</integer>
+  <dict><key>PATH</key><string>$AGENT_PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>StartInterval</key><integer>300</integer>
   <key>StandardErrorPath</key><string>$REPO/.flo/launchd.log</string>
   <key>StandardOutPath</key><string>$REPO/.flo/launchd.log</string>
 </dict>
@@ -101,7 +134,7 @@ cat > "$PLIST" <<EOF
 EOF
 launchctl bootout "gui/$(id -u)/com.flo.sync" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo "ok    LaunchAgent com.flo.sync (summaries every 15 min, log in .flo/launchd.log)"
+echo "ok    LaunchAgent com.flo.sync (every 5 min, log in .flo/launchd.log)"
 
 # --- first sync and the repo registry ---------------------------------------------------------------
 "$FLO" sync
@@ -117,4 +150,4 @@ for entry in "$REPO"/repos/*.md; do
 done
 [ "$found" -eq 0 ] && echo "  (none yet)"
 echo
-echo "Done. Restart Claude Code so it picks up the hooks. Then just work: run 'flo help' any time."
+echo "Done. Restart Claude Code and Cursor so they pick up the hooks. Then just work: 'flo help' any time."

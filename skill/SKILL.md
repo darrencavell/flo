@@ -1,6 +1,6 @@
 ---
 name: flo
-description: Ticket memory and workflow for this machine. Use whenever the user says /flo, names a ticket id like PROJ-1234, asks to start/open/resume a ticket, asks what was done or decided on a ticket before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
+description: Ticket memory and workflow for this machine, shared by Claude Code, Cursor and Codex. Use whenever the user says /flo, names a ticket id like PROJ-1234, asks to start/open/resume a ticket, asks what was done or decided on a ticket before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
 ---
 
 # flo
@@ -10,10 +10,10 @@ commits. Run it. `flo help` lists everything with examples. Reasons for each rul
 `~/Documents/flo/DESIGN.md`; read it only when a rule seems arbitrary.
 
 ```
-flo [-m <model>] [<NAME>] ["<anything>"]   read-only answer; plan + y/N + changes only if needed
+flo [-a <agent>] [-m <model>] [<NAME>] ["<anything>"]   read-only answer; plan + y/N + changes
 flo new <NAME> ["<brief>"]      scaffold a ticket (optional: flo <NAME> creates it too)
 flo brief [<NAME>]              the ticket's index and newest entries
-flo config [<key> <value>]      settings: model (default sonnet), summary_model (haiku)
+flo config [<key> <value>]      settings: agent (claude|cursor), model, summary_model
 flo sync [--summarize]          record agent sessions (hooks run this)
 flo clip                        clipboard image into assets/, prints a reference
 ```

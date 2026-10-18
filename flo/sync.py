@@ -1,5 +1,6 @@
-"""`flo sync`: copies every agent session into the repo, files it under its ticket, and later adds a
-summary. Runs from a Stop hook (fast path, no summaries) and from launchd (with summaries).
+"""`flo sync`: copies every agent session (Claude, Cursor, Codex) into the repo, files it under its
+ticket, and later adds a summary. Runs from launchd every 5 minutes for every agent, and from the
+Claude and Cursor Stop hooks for an instant copy.
 
 Parallel safe: a session only ever writes its own transcript file, and every shared write (a
 ticket's context.md, the journal, the sync state) plus the commit happens under the repo lock.
@@ -8,14 +9,14 @@ import collections
 import datetime as dt
 import json
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from . import claude_transcripts, config, record
+from . import agents, config, record
 from .runner import PROMPT_MARK
 
-READERS = [claude_transcripts]
 MAX_RESULT_BYTES = 64 * 1024       # per tool result, so one stray `cat` of a log stays reasonable
 IDLE_BEFORE_SUMMARY = 30 * 60      # seconds without new turns before a session counts as finished
 SUMMARIES_PER_RUN = 10
@@ -125,7 +126,7 @@ def render(session, ticket, summary):
                     + f"\n[cut at {MAX_RESULT_BYTES // 1024} KB, full text in {session.source}]")
         if turn.role == "you":
             lines += [f"### you · {stamp}", "", record.quote(text), ""]
-        elif turn.role == "claude":
+        elif turn.role == "agent":
             lines += [f"### {session.agent} · {stamp}", "", text, ""]
         elif turn.role == "think":
             lines += ["<details><summary>thinking</summary>", "", text, "", "</details>", ""]
@@ -181,7 +182,7 @@ def sync(quiet=False):
     changed_paths, synced = [], 0
     with record.locked():
         state = load_state()
-        for reader in READERS:
+        for reader in agents.ALL:
             for source in reader.transcript_paths():
                 stat = source.stat()
                 key = str(source)
@@ -234,10 +235,16 @@ def summarise_text(transcript):
     if len(transcript) > SUMMARY_INPUT_CHARS:
         half = SUMMARY_INPUT_CHARS // 2
         transcript = transcript[:half] + "\n\n[... middle of the session left out ...]\n\n" + transcript[-half:]
-    result = subprocess.run(
-        ["claude", "-p", SUMMARY_PROMPT.format(mark=PROMPT_MARK, transcript=transcript),
-         "--model", config.get("summary_model"), "--tools", "", "--no-session-persistence"],
-        capture_output=True, text=True, timeout=300, cwd=record.ROOT)
+    agent = agents.named(config.get("agent"))
+    if not agent or not getattr(agent, "RUNNABLE", True) or not shutil.which(agent.BINARY):
+        return None
+    prompt = SUMMARY_PROMPT.format(mark=PROMPT_MARK, transcript=transcript)
+    try:
+        result = subprocess.run(agent.summary_command(prompt, config.get("summary_model")),
+                                capture_output=True, text=True, timeout=300, cwd=record.ROOT,
+                                stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
     summary = result.stdout.strip()
     return summary if result.returncode == 0 and summary else None
 
@@ -261,8 +268,10 @@ def summarise(limit=SUMMARIES_PER_RUN, quiet=False):
         summary = summarise_text(path.read_text())
         if not summary:
             continue
-        reader = next(r for r in READERS if key.startswith(str(r.PROJECTS)))
-        session = reader.read_session(Path(key))
+        reader = agents.owner_of(key)
+        session = reader.read_session(Path(key)) if reader else None
+        if not session:
+            continue
         with record.locked():
             current = load_state()
             changed = [path]

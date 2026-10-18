@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from flo import claude_transcripts, cli, record, runner, sync, terminal  # noqa: E402
+from flo import agents, cli, config, record, runner, sync, terminal  # noqa: E402
+from flo.agents import claude, codex, cursor  # noqa: E402
 
 
 def make_repo():
@@ -166,19 +167,29 @@ def transcript_line(kind, timestamp, content, **extra):
                        "gitBranch": extra.pop("branch", "HEAD"), "message": {"content": content}, **extra})
 
 
-class Sync(RepoTest):
+class AgentRoots(RepoTest):
+    """Points every agent's transcript folder at an empty temporary one."""
     def setUp(self):
         super().setUp()
         self.projects = Path(tempfile.mkdtemp())
-        claude_transcripts.PROJECTS = self.projects
+        self.saved_roots = claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS
+        claude.PROJECTS = self.projects
+        cursor.PROJECTS = Path(tempfile.mkdtemp())
+        codex.SESSIONS = Path(tempfile.mkdtemp())
         (self.projects / "-Users-x").mkdir()
         record.ensure_ticket("PROJ-1")
+
+    def tearDown(self):
+        claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS = self.saved_roots
+        super().tearDown()
 
     def write_session(self, name, lines):
         path = self.projects / "-Users-x" / f"{name}.jsonl"
         path.write_text("\n".join(lines) + "\n")
         return path
 
+
+class Sync(AgentRoots):
     def test_session_is_rendered_routed_and_committed(self):
         self.write_session("aaaaaaaa-1111", [
             transcript_line("user", "2026-10-18T03:00:00Z", "<system-reminder>noise</system-reminder>"),
@@ -264,6 +275,138 @@ def run_cli(*args):
     return code, out.getvalue(), err.getvalue()
 
 
+class Cursor(AgentRoots):
+    def write_chat(self, workspace, chat, records):
+        folder = cursor.PROJECTS / workspace / "agent-transcripts" / chat
+        folder.mkdir(parents=True)
+        (folder / f"{chat}.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\n")
+        return folder / f"{chat}.jsonl"
+
+    def test_reads_the_real_transcript_shape(self):
+        path = self.write_chat("Users-x", "c1", [
+            {"role": "user", "message": {"content": [{"type": "text", "text":
+                "<timestamp>Sunday, Oct 18, 2026, 1:05 AM (UTC+7)</timestamp>\n"
+                "<user_query>\nexplore PROJ-2041 routes\n</user_query>"}]}},
+            {"role": "assistant", "message": {"content": [
+                {"type": "text", "text": "Looking."},
+                {"type": "tool_use", "name": "Shell", "input": {"command": "ls"}}]}},
+            {"type": "turn_ended", "status": "success"}])
+        session = cursor.read_session(path)
+        self.assertEqual(session.prompts, ["explore PROJ-2041 routes"])
+        self.assertEqual(session.started, "2026-10-18T01:05:00+07:00")
+        self.assertEqual([t.role for t in session.turns], ["you", "agent", "call"])
+
+    def test_cursor_chat_is_synced_and_routed(self):
+        self.write_chat("Users-x", "c2", [{"role": "user", "message": {"content": [{"type": "text",
+            "text": "<user_query>why does PROJ-9 fail</user_query>"}]}}])
+        sync.sync(quiet=True)
+        self.assertEqual(len(list((self.repo / "sessions" / "cursor").rglob("*.md"))), 1)
+        self.assertIn("cursor session", (record.ticket_dir("PROJ-9") / "context.md").read_text())
+
+    def test_flo_own_cursor_runs_are_skipped(self):
+        self.write_chat("Users-x", "c3", [{"role": "user", "message": {"content": [{"type": "text",
+            "text": f"<user_query>\n{runner.PROMPT_MARK}\nflo ticket PROJ-1</user_query>"}]}}])
+        self.assertEqual(sync.sync(quiet=True), 0)
+
+    def test_decode_workspace_rebuilds_dots_and_dashes(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        (root / "Users" / "alice.smith" / "Documents" / "billing-portal").mkdir(parents=True)
+        decoded = cursor.decode_workspace("Users-alice-smith-Documents-billing-portal", str(root))
+        self.assertEqual(decoded, str(root / "Users" / "alice.smith" / "Documents" / "billing-portal"))
+        self.assertEqual(cursor.decode_workspace("no-such-path", str(root)), f"{root}no/such/path")
+
+    def test_stream_lines_buffer_thinking_and_show_tool_results(self):
+        state = {}
+        self.assertEqual(cursor.stream_lines({"type": "thinking", "subtype": "delta", "text": "hm"}, state), [])
+        self.assertEqual(cursor.stream_lines({"type": "thinking", "subtype": "completed"}, state),
+                         [("think", "hm")])
+        started = cursor.stream_lines({"type": "tool_call", "subtype": "started", "tool_call": {
+            "readToolCall": {"args": {"path": "x"}}}}, state)
+        self.assertEqual(started[0][0], "call")
+        self.assertTrue(started[0][1].startswith("read\n"))
+        failed = cursor.stream_lines({"type": "tool_call", "subtype": "completed", "tool_call": {
+            "readToolCall": {"args": {}, "result": {"error": {"errorMessage": "File not found"}}}}}, state)
+        self.assertEqual(failed[0][0], "error")
+        self.assertIn("File not found", failed[0][1])
+
+    def test_read_only_and_write_commands(self):
+        read = cursor.run_command("p", False, None, None, ["/a", "/b"])
+        self.assertIn("ask", read)
+        self.assertNotIn("--force", read)
+        self.assertEqual(read.count("--add-dir"), 2)
+        self.assertIn("--force", cursor.run_command("p", True, "gpt-5", "sid", []))
+
+
+class Codex(AgentRoots):
+    def test_reads_rollout_format(self):
+        day = codex.SESSIONS / "2026" / "10" / "18"
+        day.mkdir(parents=True)
+        lines = [
+            {"timestamp": "2026-10-18T03:00:00Z", "type": "session_meta", "payload": {
+                "id": "0199-aaaa", "cwd": "/Users/x/repo", "git": {"branch": "PROJ-42-fix"}}},
+            {"timestamp": "2026-10-18T03:00:01Z", "type": "response_item", "payload": {
+                "type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]}},
+            {"timestamp": "2026-10-18T03:00:02Z", "type": "response_item", "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix it"}]}},
+            {"timestamp": "2026-10-18T03:00:03Z", "type": "response_item", "payload": {
+                "type": "function_call", "name": "shell", "arguments": "{\"command\": [\"ls\"]}"}},
+            {"timestamp": "2026-10-18T03:00:04Z", "type": "response_item", "payload": {
+                "type": "function_call_output", "output": "{\"output\": \"README.md\"}"}},
+            {"timestamp": "2026-10-18T03:00:05Z", "type": "response_item", "payload": {
+                "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}},
+        ]
+        (day / "rollout-2026-10-18T03-00-00-0199-aaaa.jsonl").write_text(
+            "\n".join(json.dumps(line) for line in lines) + "\n")
+        sync.sync(quiet=True)
+        session = codex.read_session(next(day.glob("*.jsonl")))
+        self.assertEqual((session.session_id, session.branch), ("0199-aaaa", "PROJ-42-fix"))
+        self.assertEqual([t.role for t in session.turns], ["you", "call", "result", "agent"])
+        self.assertEqual(session.turns[2].text, "README.md")
+        self.assertIn("codex session", (record.ticket_dir("PROJ-42") / "context.md").read_text())
+
+
+class AgentChoice(RepoTest):
+    def tearDown(self):
+        for name in config.ENVIRONMENT.values():
+            os.environ.pop(name, None)
+        super().tearDown()
+
+    def run_capturing(self, *args):
+        """Runs `flo <args>` with the agent call replaced, returning (agent, model) it would use."""
+        seen = {}
+
+        def fake(agent, prompt, cwd, write, add_dirs, trace, model, on_answer, assets):
+            seen.update(agent=agent.NAME, model=model)
+            return "answer\nSUMMARY: fine", None
+
+        real = runner.run_until_answered
+        runner.run_until_answered = fake
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(list(args))
+        finally:
+            runner.run_until_answered = real
+        return seen["agent"], seen["model"]
+
+    def test_defaults_flags_and_switching(self):
+        record.ensure_ticket("DEMO-1")
+        self.assertEqual(self.run_capturing("DEMO-1", "q"), ("claude", "sonnet"))
+        self.assertEqual(self.run_capturing("-m", "opus", "DEMO-1", "q"), ("claude", "opus"))
+        self.assertEqual(self.run_capturing("-a", "cursor", "DEMO-1", "q"), ("cursor", None),
+                         "switching agent for one run does not carry a claude model name over")
+        self.assertEqual(self.run_capturing("-a", "cursor", "-m", "gpt-5", "DEMO-1", "q"), ("cursor", "gpt-5"))
+        os.environ["FLO_AGENT"] = "cursor"
+        self.assertEqual(self.run_capturing("DEMO-1", "q"), ("cursor", None))
+
+    def test_codex_is_capture_only(self):
+        code, _, err = run_cli("config", "agent", "codex")
+        self.assertEqual(code, 1)
+        self.assertIn("recorded", err)
+        code, _, err = run_cli("-a", "nope", "DEMO-1", "q")
+        self.assertIn("unknown agent", err)
+
+
 class Cli(RepoTest):
 
     def test_help_everywhere(self):
@@ -340,7 +483,6 @@ class Config(RepoTest):
         super().tearDown()
 
     def test_precedence_flag_env_file_default(self):
-        from flo import config
         self.assertEqual(config.get("model"), "sonnet")
         self.assertEqual(config.get("summary_model"), "haiku")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -354,21 +496,22 @@ class Config(RepoTest):
 
     def test_config_shows_sources_and_rejects_unknown_keys(self):
         code, out, _ = run_cli("config")
-        self.assertIn("model = sonnet   (default)", out)
+        self.assertIn("agent = claude   (default)", out)
+        self.assertIn("model = sonnet   (claude default)", out)
         code, _, err = run_cli("config", "colour", "blue")
         self.assertEqual(code, 1)
 
 
 class Display(unittest.TestCase):
     def test_stream_lines_roles_and_full_arguments(self):
-        names = {}
-        lines = runner.stream_lines({"type": "assistant", "message": {"content": [
+        state = {}
+        lines = claude.stream_lines({"type": "assistant", "message": {"content": [
             {"type": "thinking", "thinking": "hmm"},
-            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "x" * 300}}]}}, names)
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "x" * 300}}]}}, state)
         self.assertEqual(lines[0], ("think", "hmm"))
         self.assertIn("x" * 300, lines[1][1])
-        result = runner.stream_lines({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "t1", "content": "boom", "is_error": True}]}}, names)
+        result = claude.stream_lines({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "boom", "is_error": True}]}}, state)
         self.assertEqual(result[0][0], "error")
         self.assertTrue(result[0][1].startswith("Bash"))
 
@@ -381,7 +524,7 @@ class Display(unittest.TestCase):
         try:
             trace = io.StringIO()
             with contextlib.redirect_stderr(io.StringIO()) as echo:
-                terminal.log_line("\n".join(f"line {i}" for i in range(200)), trace, role="claude")
+                terminal.log_line("\n".join(f"line {i}" for i in range(200)), trace, role="agent")
             self.assertIn("line 199", trace.getvalue())
             self.assertIn("FLO_VERBOSE=0", echo.getvalue())
         finally:

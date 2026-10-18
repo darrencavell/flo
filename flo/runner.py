@@ -1,9 +1,11 @@
-"""Runs `claude -p` with a live, role-tagged stream to the terminal and to a trace file, and loops
-on NEED_INPUT so a question the model cannot answer reaches the human instead of a guess.
+"""Runs an agent headless (claude -p, cursor-agent -p) with a live, role-tagged stream to the
+terminal and to a trace file, and loops on NEED_INPUT so a question the model cannot answer reaches
+the human instead of a guess.
 """
 import json
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -15,8 +17,6 @@ from .terminal import log_line
 # flo records its own runs and would otherwise capture them twice.
 PROMPT_MARK = "[flo]"
 
-READ_TOOLS = ["Read", "Grep", "Glob", "Bash"]
-WRITE_TOOLS = READ_TOOLS + ["Edit", "Write"]
 HEARTBEAT_SECONDS = 15
 
 NEED_INPUT_RULE = (
@@ -25,65 +25,20 @@ NEED_INPUT_RULE = (
     "End your entire response with a final line of exactly: NEED_INPUT: <your question>")
 
 
-def tool_arguments(arguments):
-    return "\n".join(f"  {key}: {value if isinstance(value, str) else json.dumps(value)}"
-                     for key, value in (arguments or {}).items())
-
-
-def tool_result_text(content):
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict)).strip()
-    return "" if content is None else json.dumps(content)
-
-
-def stream_lines(event, tool_names):
-    """(role, text) pairs for one stream-json event, untruncated. `tool_names` maps tool_use_id to
-    the tool's name across events, so a result can say which tool it came from."""
-    kind = event.get("type")
-    if kind == "system" and event.get("subtype") == "init":
-        return [("flo", f"session {event.get('session_id')} · model {event.get('model')} · "
-                        f"{len(event.get('tools') or [])} tools · cwd {event.get('cwd')}")]
-    if kind not in ("assistant", "user"):
-        return []
-    lines = []
-    for block in (event.get("message") or {}).get("content") or []:
-        block_type = block.get("type")
-        if block_type == "text" and block.get("text", "").strip():
-            lines.append(("claude", block["text"].strip()))
-        elif block_type == "thinking" and block.get("thinking", "").strip():
-            lines.append(("think", block["thinking"].strip()))
-        elif block_type == "tool_use":
-            tool_names[block.get("id")] = block.get("name")
-            arguments = tool_arguments(block.get("input"))
-            lines.append(("call", block.get("name") + (f"\n{arguments}" if arguments else "")))
-        elif block_type == "tool_result":
-            name = tool_names.get(block.get("tool_use_id"), "tool")
-            body = tool_result_text(block.get("content"))
-            role = "error" if block.get("is_error") else "result"
-            lines.append((role, name + (f"\n{body}" if body else " (no output)")))
-    return lines
-
-
-def run_claude(prompt, cwd, tools, add_dirs, trace_path, model, resume=None, timeout=1200):
-    """One `claude -p` call. Returns (text, error, session_id).
+def run_agent(agent, prompt, cwd, write, add_dirs, trace_path, model, resume=None, timeout=1200):
+    """One headless call to `agent` (a flo.agents module). Returns (text, error, session_id).
 
     Reader threads feed a queue that is polled once a second, so a stuck child cannot block past
     `timeout`, and a quiet stretch prints a heartbeat instead of looking like a hang. stdin is
     /dev/null, so a permission prompt fails fast instead of waiting on input nobody can see.
-    Permission mode "auto" keeps Claude Code's own classifier in play; the tool list is what makes
-    a read-only call read-only."""
+    How a call is kept read-only is the agent module's business (see its run_command)."""
     prompt = f"{PROMPT_MARK}\n{prompt}"
-    command = ["claude", "-p", prompt, "--permission-mode", "auto", "--tools", ",".join(tools),
-               "--output-format", "stream-json", "--verbose", "--model", model]
-    if resume:
-        command += ["--resume", resume]
-    if add_dirs:
-        command += ["--add-dir", *add_dirs]   # one flag, many values: a repeated flag keeps only the last
+    if not shutil.which(agent.BINARY):
+        return None, f"{agent.BINARY} is not on PATH (agent {agent.NAME})", None
+    command = agent.run_command(prompt, write, model, resume, add_dirs)
 
     with open(trace_path, "a") as trace:
-        log_line(f"prompt ({len(prompt)} chars, model {model}):\n{prompt}",
+        log_line(f"prompt ({len(prompt)} chars, {agent.NAME}, model {model or 'default'}):\n{prompt}",
                  trace, quiet=True)
         child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -99,7 +54,7 @@ def run_claude(prompt, cwd, tools, add_dirs, trace_path, model, resume=None, tim
 
         started = time.monotonic()
         next_heartbeat = started + HEARTBEAT_SECONDS
-        result, stderr, open_streams, tool_names = None, [], {"out", "err"}, {}
+        result, stderr, open_streams, stream_state = None, [], {"out", "err"}, {}
         while open_streams:
             now = time.monotonic()
             if now - started > timeout:
@@ -125,7 +80,7 @@ def run_claude(prompt, cwd, tools, add_dirs, trace_path, model, resume=None, tim
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                for role, text in stream_lines(event, tool_names):
+                for role, text in agent.stream_lines(event, stream_state):
                     log_line(text, trace, role=role)
                 if event.get("type") == "result":
                     result = event
@@ -133,7 +88,7 @@ def run_claude(prompt, cwd, tools, add_dirs, trace_path, model, resume=None, tim
         child.wait(timeout=5)
         stderr_text = "".join(stderr).strip()
         if result is None:
-            error = stderr_text or "claude exited without producing a result"
+            error = stderr_text or f"{agent.BINARY} exited without producing a result"
             log_line(f"exit {child.returncode}: {error}", trace, role="error")
             return None, error, None
         session_id = result.get("session_id")
@@ -153,15 +108,15 @@ def run_claude(prompt, cwd, tools, add_dirs, trace_path, model, resume=None, tim
         return text, None, session_id
 
 
-def run_until_answered(prompt, cwd, tools, add_dirs, trace_path, model, on_answer, assets,
+def run_until_answered(agent, prompt, cwd, write, add_dirs, trace_path, model, on_answer, assets,
                        max_rounds=4):
-    """run_claude, looping on a trailing NEED_INPUT line: ask the human, then --resume the same
+    """run_agent, looping on a trailing NEED_INPUT line: ask the human, then --resume the same
     session with the answer so the investigation so far is not paid for twice. `on_answer` records
     each exchange right away, so it survives a run that later fails. Returns (text, error)."""
     next_prompt, session_id = prompt, None
     for _ in range(max_rounds):
-        text, error, session_id = run_claude(next_prompt, cwd, tools, add_dirs, trace_path, model,
-                                             resume=session_id)
+        text, error, session_id = run_agent(agent, next_prompt, cwd, write, add_dirs, trace_path,
+                                            model, resume=session_id)
         if text is None:
             return None, error
         need = re.search(r"(?:^|\n)NEED_INPUT:\s*(.+)\s*\Z", text)
@@ -170,7 +125,7 @@ def run_until_answered(prompt, cwd, tools, add_dirs, trace_path, model, on_answe
         question = need.group(1).strip()
         answer = terminal.ask_human(question, assets)
         with open(trace_path, "a") as trace:
-            log_line(f"NEED_INPUT: {question}", trace, role="claude")
+            log_line(f"NEED_INPUT: {question}", trace, role="agent")
             log_line(answer, trace, role="you")
         on_answer(question, answer)
         next_prompt = f"Your answer: {answer}\n\nContinue the task using this answer."
