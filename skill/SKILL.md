@@ -10,14 +10,16 @@ commits. Run it. `flo help` lists everything with examples. Reasons for each rul
 `~/Documents/flo/DESIGN.md`; read it only when a rule seems arbitrary.
 
 ```
-flo [<TICKET>] ["<anything>"]   read-only answer; plan + y/N + changes only if needed
-flo new <TICKET> ["<brief>"]    scaffold a ticket (optional: a chat mentioning it creates it)
-flo brief [<TICKET>]            the ticket's index and newest entries
+flo [-m <model>] [<NAME>] ["<anything>"]   read-only answer; plan + y/N + changes only if needed
+flo new <NAME> ["<brief>"]      scaffold a ticket (optional: flo <NAME> creates it too)
+flo brief [<NAME>]              the ticket's index and newest entries
+flo config [<key> <value>]      settings: model (default sonnet), summary_model (haiku)
 flo sync [--summarize]          record agent sessions (hooks run this)
 flo clip                        clipboard image into assets/, prints a reference
 ```
 
-`ask` and `do` are retired: both are `flo "<text>"` now. Say so if asked for them.
+A ticket `<NAME>` is an id (`PROJ-1234`) or any name the user picks
+(`billing-portal-migration`). `ask` and `do` are retired: both are `flo "<text>"` now. Say so if asked for them.
 
 ## Resuming a ticket
 

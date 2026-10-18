@@ -12,14 +12,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import claude_transcripts, record
+from . import claude_transcripts, config, record
 from .runner import PROMPT_MARK
 
 READERS = [claude_transcripts]
 MAX_RESULT_BYTES = 64 * 1024       # per tool result, so one stray `cat` of a log stays reasonable
 IDLE_BEFORE_SUMMARY = 30 * 60      # seconds without new turns before a session counts as finished
 SUMMARIES_PER_RUN = 10
-SUMMARY_MODEL = "haiku"
 SUMMARY_INPUT_CHARS = 150_000      # the rendered transcript is cut from the middle past this
 SUMMARY_PENDING = "_Not summarised yet._"
 
@@ -237,7 +236,7 @@ def summarise_text(transcript):
         transcript = transcript[:half] + "\n\n[... middle of the session left out ...]\n\n" + transcript[-half:]
     result = subprocess.run(
         ["claude", "-p", SUMMARY_PROMPT.format(mark=PROMPT_MARK, transcript=transcript),
-         "--model", SUMMARY_MODEL, "--tools", "", "--no-session-persistence"],
+         "--model", config.get("summary_model"), "--tools", "", "--no-session-persistence"],
         capture_output=True, text=True, timeout=300, cwd=record.ROOT)
     summary = result.stdout.strip()
     return summary if result.returncode == 0 and summary else None

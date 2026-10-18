@@ -94,10 +94,14 @@ Delivered three ways: `BRAIN.md` (imported from `~/.claude/CLAUDE.md`) tells eve
 `flo brief <ticket>` when one is in play; the SessionStart hook injects it when a session starts in
 a ticket folder or on a ticket branch; `flo` sends it ahead of every request.
 
-## The one command: `flo [<TICKET>] ["<text>"]`
+## The one command: `flo [-m <model>] [<NAME>] ["<text>"]`
 
-Ticket: the first argument if it is a ticket id or an existing ticket folder name, else the folder
-you are in, else the git branch.
+A ticket is any folder name: an id like `PROJ-2041` or a name you pick, such as
+`billing-portal-migration-create-invoice-pdf-export`. Names are letters, digits, `-`, `_` and `.`, and
+flo's own command words are refused. The ticket is the first argument when that word already exists
+as a ticket, is a ticket id, or contains `-`, `_`, `.` or a digit; else the folder you are in; else
+the git branch. Plain words never count unless the ticket exists, so `flo why does it fail` stays a
+question; `flo new <word>` makes a plain-word ticket. A new name creates its folder on first use.
 
 1. **Read-only call**: Read, Grep, Glob, Bash, no Edit or Write. It answers. If the request needs
    changes it adds a plan and a line `CHANGES_NEEDED`.
@@ -115,7 +119,14 @@ immediately, and resumes the same session with `--resume` so nothing is paid for
 terminal it stops rather than guesses.
 
 Permission mode is `auto`, so Claude Code's own classifier still applies inside each call.
-`FLO_MODEL` picks the model; unset means `claude`'s default, so flo holds no opinion that goes stale.
+
+## Settings: `config.toml`
+
+Committed at the repo root, so every machine shares it. Keys: `model` (flo's calls, default
+`sonnet`) and `summary_model` (session summaries, default `haiku`). A run's model is, first match
+wins: `flo -m <model>`, `FLO_MODEL`, `config.toml`, the default. `FLO_SUMMARY_MODEL` does the same
+for summaries. `flo config` shows each value and where it came from; `flo config <key> <value>`
+writes and commits it.
 
 ## Parallel safety
 
@@ -156,6 +167,7 @@ Stdlib Python, no dependencies. `bin/flo` launches `flo.cli`.
 | Module | Holds |
 |---|---|
 | `cli.py` | dispatch, help text (beside the code it describes), the one command's prompts |
+| `config.py` | `config.toml` and the model precedence |
 | `record.py` | paths, ticket resolution, entry format, brief, lock, commit |
 | `runner.py` | `claude -p` streaming, NEED_INPUT loop |
 | `sync.py` | routing, session rendering, journal, summaries |

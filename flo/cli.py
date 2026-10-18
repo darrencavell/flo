@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import record, runner, sync, terminal
+from . import config, record, runner, sync, terminal
 from .terminal import die
 
 HELP = {
@@ -17,26 +17,34 @@ HELP = {
 flo: every agent chat in one repo, and one command for working a ticket.
 
 usage:
-  flo [<TICKET>] ["<anything>"]   ask or change something; read-only unless you approve a plan
-  flo new <TICKET> ["<brief>"]    start a ticket folder and cd into it (optional: chats create it)
-  flo brief [<TICKET>]            print what an agent should know before working the ticket
+  flo [-m <model>] [<NAME>] ["<anything>"]   ask or change something; read-only unless you approve
+  flo new <NAME> ["<brief>"]      start a ticket folder and cd into it (optional: flo <NAME> does it)
+  flo brief [<NAME>]              print what an agent should know before working the ticket
+  flo config [<key> <value>]      show or change settings, such as the model
   flo sync [--summarize]          record agent sessions into the repo (hooks run this for you)
   flo clip                        save the clipboard image into the ticket and print a reference
   flo help [<command>]            this text, or one command's
 
-The ticket comes from the first argument, else the ticket folder you are in, else your git branch.
-Leave the text off to write it in $EDITOR. A screenshot copied just before is attached.
+<NAME> is any ticket: an id (PROJ-2041) or a name you choose (billing-portal-migration). It comes
+from the first argument, else the ticket folder you are in, else your git branch. A new name
+creates its folder. Leave the text off to write it in $EDITOR; a screenshot copied just before is
+attached.
 
 examples:
   flo PROJ-2041 "why does the invoice export POST return 409?"
-  flo "make the summary card sticky on the settings page"    (inside a ticket or branch)
-  flo                                                               (opens $EDITOR)
-  flo brief PROJ-2041
+  flo billing-portal-migration-create-invoice-pdf-export "where do we start?"
+  flo -m opus PROJ-2041 "review the whole approach"
+  flo "make the summary card sticky on the settings page"   (inside a ticket or branch)
+  flo config model opus
 
-environment: FLO_MODEL=opus picks the model · FLO_VERBOSE=0 clips terminal output
+environment: FLO_MODEL / FLO_SUMMARY_MODEL override config.toml for one shell
+             FLO_VERBOSE=0 clips terminal output
              FLO_TICKET_PREFIXES=ABC,XYZ adds ticket prefixes recognised in chat text""",
     "run": """\
-usage: flo [<TICKET>] ["<anything>"]
+usage: flo [-m <model>] [<NAME>] ["<anything>"]
+
+<NAME> counts as a ticket when it already exists, is a ticket id, or contains - _ . or a digit, so
+`flo why does it fail` stays a question. A plain-word ticket is made with: flo new <word>.
 
 One read-only call answers. If the request needs file changes it shows a plan and asks y/N; only a
 yes starts a second call with Edit/Write, which makes a rollback ref, edits, runs the repo's checks
@@ -46,13 +54,27 @@ examples:
   flo PROJ-2041 "which service owns INVOICE_PDF_EXPORT_CREATE?"
   flo "add a unit test for the 409 case"        (ticket from the folder or branch you are in)
   flo PROJ-2041                              (opens $EDITOR for the text)
-  flo PROJ-2041 < notes.md                   (text from a file)""",
-    "new": """\
-usage: flo new <TICKET> ["<brief>"]
+  flo PROJ-2041 < notes.md                   (text from a file)
+  flo -m opus my-spike "is this design sound?"  (model for this run only)""",
+    "config": """\
+usage: flo config [<key> <value>]
 
-Creates workflows/<TICKET>/ with context.md, records the brief as the first note, commits, and
-prints the folder (the installed shell function cd's you there). Optional: any chat that mentions a
-ticket id creates its folder on the next sync.
+Settings live in config.toml at the repo root, committed so every machine shares them.
+  model           flo's own calls                default: sonnet
+  summary_model   session summaries (flo sync)   default: haiku
+A run's model is, first match wins: flo -m <model>, FLO_MODEL, config.toml, the default.
+
+examples:
+  flo config                     (show current values and where each comes from)
+  flo config model opus
+  flo config summary_model sonnet""",
+    "new": """\
+usage: flo new <NAME> ["<brief>"]
+
+Creates workflows/<NAME>/ with context.md, records the brief as the first note, commits, and
+prints the folder (the installed shell function cd's you there). Optional: flo <NAME> "..." creates
+the folder too, and a chat mentioning a ticket id creates it on the next sync. A name is letters,
+digits, - _ and . only.
 
 examples:
   flo new PROJ-1234 "summary card is not sticky"
@@ -106,13 +128,26 @@ def reject_unknown_flags(command, args, allowed=()):
 def resolve_ticket_or_die(explicit=None):
     name = explicit or record.resolve_ticket(Path.cwd())
     if not name:
-        die("no ticket here. Name one (flo PROJ-1234 \"...\"), cd into workflows/<ticket>, "
-            "or check out a branch that carries the ticket id.")
+        die("no ticket here. Name one (flo PROJ-1234 \"...\" or flo my-topic \"...\"), cd into "
+            "workflows/<name>, or check out a branch that carries the ticket id.")
+    return name
+
+
+def check_name(name):
+    if not record.NAME.fullmatch(name):
+        die(f"'{name}' is not a usable ticket name: letters, digits, - _ and . only")
+    if name in COMMANDS or name in RETIRED or name == "help":
+        die(f"'{name}' is a flo command, so it cannot be a ticket name")
     return name
 
 
 def looks_like_ticket(word):
-    return bool(record.TICKET_ID.fullmatch(word)) or word in record.ticket_names()
+    """Whether the first word of `flo <word> ...` names a ticket rather than starting a question.
+    Plain words never do unless that ticket already exists, so `flo why does it fail` is a question."""
+    if not record.NAME.fullmatch(word) or word in COMMANDS:
+        return False
+    return (word in record.ticket_names() or bool(record.TICKET_ID.fullmatch(word))
+            or bool(re.search(r"[-_.0-9]", word)))
 
 
 # --- commands --------------------------------------------------------------------------------
@@ -121,7 +156,7 @@ def cmd_new(args):
     reject_unknown_flags("new", args)
     if not args:
         die('usage: flo new <TICKET> ["<brief>"]')
-    name = args[0]
+    name = check_name(args[0])
     folder = record.ticket_dir(name)
     if folder.exists():
         die(f"{folder} already exists")
@@ -165,6 +200,22 @@ def cmd_sync(args):
     sync.sync(quiet=quiet)
     if "--summarize" in args:
         sync.summarise(quiet=quiet)
+
+
+def cmd_config(args):
+    reject_unknown_flags("config", args)
+    if not args:
+        stored = config.load()
+        for key in config.DEFAULTS:
+            env = os.environ.get(config.ENVIRONMENT[key], "").strip()
+            source = (f"from {config.ENVIRONMENT[key]}" if env
+                      else "from config.toml" if stored[key] != config.DEFAULTS[key] else "default")
+            print(f"{key} = {env or stored[key]}   ({source})")
+        return
+    if len(args) != 2 or args[0] not in config.DEFAULTS:
+        die(f"usage: flo config <key> <value>, keys: {', '.join(config.DEFAULTS)}")
+    config.set_value(*args)
+    print(f"{args[0]} = {args[1]} (saved to config.toml and committed)")
 
 
 def cmd_clip(args):
@@ -239,7 +290,13 @@ def write_log(path, outcome, request, plan, execution=""):
 
 def cmd_run(args):
     """The one command: read-only answer, and a write call only after a human approves a plan."""
+    model_override = None
+    if args and args[0] in ("-m", "--model"):
+        if len(args) < 2:
+            die("-m needs a model, such as: flo -m opus \"...\"")
+        model_override, args = args[1], args[2:]
     reject_unknown_flags("flo", args)
+    model = config.get("model", model_override)
     explicit = args[0] if args and looks_like_ticket(args[0]) else None
     name = resolve_ticket_or_die(explicit)
     with record.locked():
@@ -253,10 +310,10 @@ def cmd_run(args):
     on_answer = record_answer_to(folder)
     shared = {"ticket": name, "repos": record.REPOS, "text": text, "need_input": runner.NEED_INPUT_RULE}
 
-    terminal.status(f"flo: working on {name}... (live trace: tail -f {trace})")
+    terminal.status(f"flo: working on {name} with {model}... (live trace: tail -f {trace})")
     answer, error = runner.run_until_answered(
         ANSWER_PROMPT.format(brief=record.brief(name), **shared), folder, runner.READ_TOOLS,
-        [str(record.ROOT)], trace, on_answer, folder / "assets")
+        [str(record.ROOT)], trace, model, on_answer, folder / "assets")
     if answer is None:
         die(f"the call failed:\n{error}")
     body, summary = runner.split_trailer(answer, "SUMMARY", record.headline(text))
@@ -287,8 +344,8 @@ def cmd_run(args):
             terminal.status(f"flo: making the changes... (live trace: tail -f {trace})")
             result, error = runner.run_until_answered(
                 CHANGE_PROMPT.format(brief=record.brief(name), plan=body, **shared), folder,
-                runner.WRITE_TOOLS, [str(record.ROOT), *repo_checkouts()], trace, on_answer,
-                folder / "assets")
+                runner.WRITE_TOOLS, [str(record.ROOT), *repo_checkouts()], trace, model,
+                on_answer, folder / "assets")
     except BlockingIOError:
         die(f"another flo run is already changing files for {name}. Wait for it, then rerun.")
     if result is None:
@@ -316,7 +373,8 @@ def repo_checkouts():
     return paths
 
 
-COMMANDS = {"new": cmd_new, "brief": cmd_brief, "sync": cmd_sync, "clip": cmd_clip}
+COMMANDS = {"new": cmd_new, "brief": cmd_brief, "config": cmd_config, "sync": cmd_sync,
+            "clip": cmd_clip}
 
 
 def main(argv=None):

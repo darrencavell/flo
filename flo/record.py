@@ -21,6 +21,7 @@ JOURNAL = ROOT / "journal"
 STATE = ROOT / ".flo"            # gitignored: lock file, sync state
 
 TICKET_ID = re.compile(r"\b([A-Z][A-Z0-9]{1,15})-(\d+)\b")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")    # any ticket folder name, id or not
 
 
 def set_root(root):

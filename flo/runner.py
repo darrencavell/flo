@@ -2,7 +2,6 @@
 on NEED_INPUT so a question the model cannot answer reaches the human instead of a guess.
 """
 import json
-import os
 import queue
 import re
 import subprocess
@@ -16,7 +15,6 @@ from .terminal import log_line
 # flo records its own runs and would otherwise capture them twice.
 PROMPT_MARK = "[flo]"
 
-MODEL = os.environ.get("FLO_MODEL", "").strip()   # unset: whatever `claude` defaults to
 READ_TOOLS = ["Read", "Grep", "Glob", "Bash"]
 WRITE_TOOLS = READ_TOOLS + ["Edit", "Write"]
 HEARTBEAT_SECONDS = 15
@@ -68,7 +66,7 @@ def stream_lines(event, tool_names):
     return lines
 
 
-def run_claude(prompt, cwd, tools, add_dirs, trace_path, resume=None, timeout=1200):
+def run_claude(prompt, cwd, tools, add_dirs, trace_path, model, resume=None, timeout=1200):
     """One `claude -p` call. Returns (text, error, session_id).
 
     Reader threads feed a queue that is polled once a second, so a stuck child cannot block past
@@ -78,16 +76,14 @@ def run_claude(prompt, cwd, tools, add_dirs, trace_path, resume=None, timeout=12
     a read-only call read-only."""
     prompt = f"{PROMPT_MARK}\n{prompt}"
     command = ["claude", "-p", prompt, "--permission-mode", "auto", "--tools", ",".join(tools),
-               "--output-format", "stream-json", "--verbose"]
-    if MODEL:
-        command += ["--model", MODEL]
+               "--output-format", "stream-json", "--verbose", "--model", model]
     if resume:
         command += ["--resume", resume]
     if add_dirs:
         command += ["--add-dir", *add_dirs]   # one flag, many values: a repeated flag keeps only the last
 
     with open(trace_path, "a") as trace:
-        log_line(f"prompt ({len(prompt)} chars, model {MODEL or 'default'}):\n{prompt}",
+        log_line(f"prompt ({len(prompt)} chars, model {model}):\n{prompt}",
                  trace, quiet=True)
         child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -157,13 +153,14 @@ def run_claude(prompt, cwd, tools, add_dirs, trace_path, resume=None, timeout=12
         return text, None, session_id
 
 
-def run_until_answered(prompt, cwd, tools, add_dirs, trace_path, on_answer, assets, max_rounds=4):
+def run_until_answered(prompt, cwd, tools, add_dirs, trace_path, model, on_answer, assets,
+                       max_rounds=4):
     """run_claude, looping on a trailing NEED_INPUT line: ask the human, then --resume the same
     session with the answer so the investigation so far is not paid for twice. `on_answer` records
     each exchange right away, so it survives a run that later fails. Returns (text, error)."""
     next_prompt, session_id = prompt, None
     for _ in range(max_rounds):
-        text, error, session_id = run_claude(next_prompt, cwd, tools, add_dirs, trace_path,
+        text, error, session_id = run_claude(next_prompt, cwd, tools, add_dirs, trace_path, model,
                                              resume=session_id)
         if text is None:
             return None, error

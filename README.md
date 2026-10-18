@@ -25,13 +25,17 @@ Claude Code afterwards.
 
 | | |
 |---|---|
-| `flo [<TICKET>] ["<anything>"]` | answer read-only; if changes are needed, plan, ask y/N, then change |
-| `flo new <TICKET> ["<brief>"]` | start a ticket folder and cd into it (optional) |
-| `flo brief [<TICKET>]` | the ticket's index and newest entries, about 1.5k tokens |
+| `flo [-m <model>] [<NAME>] ["<anything>"]` | answer read-only; if changes are needed, plan, ask y/N, then change |
+| `flo new <NAME> ["<brief>"]` | start a ticket folder and cd into it (optional) |
+| `flo brief [<NAME>]` | the ticket's index and newest entries, about 1.5k tokens |
+| `flo config [<key> <value>]` | show or change settings: `model` (default sonnet), `summary_model` (haiku) |
 | `flo sync [--summarize]` | record sessions now (the hooks do this for you) |
 | `flo clip` | clipboard image into the ticket's `assets/`, prints a reference |
 
-The ticket comes from the first argument, else the ticket folder you are in, else the git branch.
+`<NAME>` is a ticket id or any name you pick (`billing-portal-migration-create-invoice-pdf-export`);
+a new one creates its folder. It comes from the first argument, else the ticket folder you are in,
+else the git branch. Change the model for good with `flo config model opus`, for one shell with
+`FLO_MODEL=opus`, or for one run with `flo -m opus …`.
 Leave the text off and `$EDITOR` opens. A screenshot you just copied is attached.
 
 ## Layout
@@ -42,6 +46,7 @@ flo/                            the code (stdlib Python): cli, record, runner, s
                                 claude_transcripts
 tests/                          python3 -m unittest discover -s tests
 BRAIN.md                        what every agent is told about flo
+config.toml                     settings shared by every machine (created by flo config)
 repos/<slug>.md                 repo registry: checkout path, checks, conventions
 sessions/<agent>/<YYYY-MM>/     one file per chat: summary, then the full transcript
 journal/<date>.md               chats that matched no ticket

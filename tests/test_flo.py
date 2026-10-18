@@ -252,42 +252,45 @@ class Sync(RepoTest):
         self.assertIn("Balance is cached", next((self.repo / "sessions").rglob("*.md")).read_text())
 
 
+def run_cli(*args):
+    """(exit code, stdout, stderr) of `flo <args>`, run in-process."""
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            cli.main(list(args))
+        except SystemExit as stop:
+            code = stop.code
+    return code, out.getvalue(), err.getvalue()
+
+
 class Cli(RepoTest):
-    def run_cli(self, *args):
-        out, err = io.StringIO(), io.StringIO()
-        code = 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                cli.main(list(args))
-            except SystemExit as stop:
-                code = stop.code
-        return code, out.getvalue(), err.getvalue()
 
     def test_help_everywhere(self):
         for args in (["help"], ["--help"], ["new", "--help"], ["brief", "-h"], ["help", "sync"]):
-            code, out, _ = self.run_cli(*args)
+            code, out, _ = run_cli(*args)
             self.assertEqual(code, 0)
             self.assertIn("usage", out)
             self.assertIn("flo", out)
 
     def test_new_rejects_flags_and_scaffolds(self):
-        code, _, err = self.run_cli("new", "--bogus")
+        code, _, err = run_cli("new", "--bogus")
         self.assertEqual(code, 1)
         self.assertIn("unknown option", err)
         self.assertFalse(record.ticket_dir("--bogus").exists())
-        code, out, _ = self.run_cli("new", "DEMO-2", "fix the thing")
+        code, out, _ = run_cli("new", "DEMO-2", "fix the thing")
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), str(record.ticket_dir("DEMO-2")))
         self.assertIn("flo new DEMO-2", git(self.repo, "log", "--oneline"))
 
     def test_retired_verbs_point_at_the_one_command(self):
-        code, _, err = self.run_cli("ask", "x")
+        code, _, err = run_cli("ask", "x")
         self.assertEqual(code, 1)
         self.assertIn('flo "<question>"', err)
 
     def test_run_outside_a_ticket_says_how_to_fix_it(self):
         os.chdir(tempfile.mkdtemp())
-        code, _, err = self.run_cli("what is this")
+        code, _, err = run_cli("what is this")
         self.assertEqual(code, 1)
         self.assertIn("no ticket here", err)
 
@@ -295,7 +298,7 @@ class Cli(RepoTest):
         os.chdir(tempfile.mkdtemp())
         sys.stdin = io.StringIO("{}")
         try:
-            code, out, _ = self.run_cli("brief", "--hook")
+            code, out, _ = run_cli("brief", "--hook")
         finally:
             sys.stdin = sys.__stdin__
         self.assertEqual((code, out), (0, ""))
@@ -304,10 +307,56 @@ class Cli(RepoTest):
         folder, _ = record.ensure_ticket("DEMO-3", "the brief")
         sys.stdin = io.StringIO(json.dumps({"cwd": str(folder)}))
         try:
-            _, out, _ = self.run_cli("brief", "--hook")
+            _, out, _ = run_cli("brief", "--hook")
         finally:
             sys.stdin = sys.__stdin__
         self.assertIn("the brief", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+
+class Names(RepoTest):
+    def test_first_word_is_a_ticket_only_when_it_looks_like_one(self):
+        record.ensure_ticket("scratchpad")
+        self.assertTrue(cli.looks_like_ticket("billing-portal-migration-create-invoice-pdf-export"))
+        self.assertTrue(cli.looks_like_ticket("PROJ-2041"))
+        self.assertTrue(cli.looks_like_ticket("v2_spike"))
+        self.assertTrue(cli.looks_like_ticket("scratchpad"), "an existing plain-word ticket counts")
+        self.assertFalse(cli.looks_like_ticket("why"), "a plain word starts a question")
+        self.assertFalse(cli.looks_like_ticket("what is non-sticky?"), "a quoted question is text")
+        self.assertFalse(cli.looks_like_ticket("../escape"))
+        self.assertFalse(cli.looks_like_ticket("sync"))
+
+    def test_new_accepts_any_name_and_refuses_bad_ones(self):
+        code, out, _ = run_cli("new", "billing-portal-migration", "start here")
+        self.assertEqual(code, 0)
+        self.assertTrue((record.ticket_dir("billing-portal-migration") / "context.md").exists())
+        for bad in ("../escape", "sync", "has space"):
+            code, _, err = run_cli("new", bad)
+            self.assertEqual(code, 1, bad)
+
+
+class Config(RepoTest):
+    def tearDown(self):
+        os.environ.pop("FLO_MODEL", None)
+        super().tearDown()
+
+    def test_precedence_flag_env_file_default(self):
+        from flo import config
+        self.assertEqual(config.get("model"), "sonnet")
+        self.assertEqual(config.get("summary_model"), "haiku")
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["config", "model", "opus"])
+        self.assertEqual(config.get("model"), "opus")
+        self.assertIn('model = "opus"', (self.repo / "config.toml").read_text())
+        self.assertIn("flo config: model = opus", git(self.repo, "log", "--oneline"))
+        os.environ["FLO_MODEL"] = "haiku"
+        self.assertEqual(config.get("model"), "haiku")
+        self.assertEqual(config.get("model", "sonnet"), "sonnet", "the -m flag wins over everything")
+
+    def test_config_shows_sources_and_rejects_unknown_keys(self):
+        code, out, _ = run_cli("config")
+        self.assertIn("model = sonnet   (default)", out)
+        code, _, err = run_cli("config", "colour", "blue")
+        self.assertEqual(code, 1)
 
 
 class Display(unittest.TestCase):
