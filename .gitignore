@@ -1,7 +1,5 @@
+.flo/
 workflows/*/trees/
-workflows/*/.capture-state
-workflows/*/.capture-target
-workflows/*/logs/*.trace.log
+workflows/*/.flo-clip
 .DS_Store
 __pycache__/
-workflows/*/.flo-clip

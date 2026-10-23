@@ -1,25 +1,16 @@
 ---
-description: Ticket workflow — new, ask, do (three verbs, one record file per ticket)
-argument-hint: <TICKET-ID> | ask [question] | do [what to do]
+description: Ticket memory and workflow. flo [<TICKET>] "<anything>" | new | brief | help
+argument-hint: [<TICKET>] [text] | new <TICKET> | brief [<TICKET>] | help
 ---
 
 Invoke the `flo` skill via the Skill tool, passing this argument string verbatim:
 
 $ARGUMENTS
 
-**flo is a CLI.** The skill's job is to tell you which command to run; run it rather than
-reimplementing its file surgery. Dispatch: a token matching `^[A-Z][A-Z0-9]+-[0-9]+$` is a ticket
-(`flo new`, or `cd` into it if it exists); otherwise it is `ask` or `do`.
+**flo is a CLI.** Run `~/Documents/flo/bin/flo` with these arguments rather than reimplementing
+it. A bare ticket id with no text means resume it: run `flo brief <TICKET>` and summarise where
+things stand in a few lines. `ask`, `do`, `requirement`, `review`, `revise` and `commit` are
+retired; say so and offer `flo "<text>"`.
 
-`requirement`, `review`, `revise` and `commit` no longer exist — say so and offer `ask` or `do`
-instead of improvising the old behaviour.
-
-**Act, do not narrate.** Run the command, then report what changed in a few lines — paths, and the
-single next step.
-
-**If the argument string above is empty or appears literally as the characters `$ARGUMENTS`,** the
-client did not substitute it. Say exactly that and ask which verb was meant. Do not guess.
-
-Honour the skill's invariants without exception — in particular: never rewrite the user's prose in
-`context.md`, never read the whole file when `grep -n '^### '` will do, commit only the paths you
-wrote, and stop at every gate rather than proceeding on assumption.
+**If the argument string is empty or is literally `$ARGUMENTS`**, run `flo help` and ask what the
+user wants. Do not guess.
