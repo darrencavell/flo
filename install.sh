@@ -12,6 +12,13 @@ if [ "$REPO" != "$EXPECTED" ]; then
   exit 1
 fi
 
+# Everything below writes into your own home; as root the files end up root-owned and the
+# LaunchAgent is loaded into gui/0, which does not exist.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "error: run this without sudo."
+  exit 1
+fi
+
 chmod +x "$FLO"
 
 # --- skill and slash command ------------------------------------------------------------
@@ -46,7 +53,8 @@ PY
 }
 
 # A script cannot cd its parent shell, so `flo new` needs a function to cd into the path it prints.
-replace_block "${FLO_RCFILE:-$HOME/.zshrc}" "flo cli" "flo() {
+RCFILE="${FLO_RCFILE:-$HOME/.zshrc}"
+FLO_FUNCTION="flo() {
   if [ \"\$1\" = \"new\" ] && [ \"\$2\" != \"--help\" ] && [ \"\$2\" != \"-h\" ]; then
     local out
     out=\$(\"$FLO\" \"\$@\") || return 1
@@ -56,7 +64,21 @@ replace_block "${FLO_RCFILE:-$HOME/.zshrc}" "flo cli" "flo() {
     \"$FLO\" \"\$@\"
   fi
 }"
-echo "ok    flo() shell function in ${FLO_RCFILE:-$HOME/.zshrc} (open a new shell to use it)"
+# `flo` on PATH works in any shell, including one whose rc file nix builds read-only. The
+# function, where the rc file is writable, adds the cd after `flo new` on top of it.
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$FLO" "$HOME/.local/bin/flo"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) echo "ok    flo linked into ~/.local/bin" ;;
+  *) echo "warn  flo linked into ~/.local/bin, which is not on PATH; add it to your shell config" ;;
+esac
+if [ ! -e "$RCFILE" ] || [ -w "$RCFILE" ]; then
+  replace_block "$RCFILE" "flo cli" "$FLO_FUNCTION"
+  echo "ok    flo() shell function in $RCFILE (open a new shell to use it)"
+else
+  echo "skip  $RCFILE is read-only (home-manager?), so no flo() function: after 'flo new', cd into"
+  echo "      the path it prints, or run: cd \"\$(flo new <NAME>)\""
+fi
 
 # Every Claude session reads BRAIN.md, so it knows to run `flo brief` when a ticket is in play.
 replace_block "$HOME/.claude/CLAUDE.md" "flo brain" "@$REPO/BRAIN.md"
@@ -65,7 +87,8 @@ echo "ok    BRAIN.md imported from ~/.claude/CLAUDE.md"
 # --- Claude Code hooks ----------------------------------------------------------------------------
 # Stop: record the session (no cwd guard, chats happen anywhere). SessionStart: inject the brief
 # when the session starts inside a ticket folder or on a ticket branch. Any earlier flo hook is
-# replaced, recognised by the repo path in its command.
+# replaced, recognised by `Documents/flo/bin/` in its command (older ones spelled the repo
+# `"$HOME"/Documents/flo`, so the absolute path alone misses them).
 python3 - "$HOME/.claude/settings.json" "$REPO" "$FLO" <<'PY'
 import json, os, sys
 path, repo, flo = sys.argv[1:]
@@ -73,7 +96,7 @@ settings = json.load(open(path)) if os.path.exists(path) else {}
 hooks = settings.setdefault("hooks", {})
 for event in ("Stop", "SessionStart"):
     hooks[event] = [group for group in hooks.get(event, [])
-                    if not any(repo in h.get("command", "") for h in group.get("hooks", []))]
+                    if not any("Documents/flo/bin/" in h.get("command", "") for h in group.get("hooks", []))]
 hooks["Stop"].append({"hooks": [{"type": "command", "command": f"{flo} sync --quiet", "timeout": 30}]})
 hooks["SessionStart"].append({"hooks": [{"type": "command", "command": f"{flo} brief --hook", "timeout": 10}]})
 json.dump(settings, open(path, "w"), indent=2)
@@ -107,9 +130,10 @@ else
   echo "skip  Codex not installed (rerun this script after installing it)"
 fi
 
-# --- LaunchAgent: every agent's sessions, and summaries, every 5 minutes ------------------------------
-# The one trigger that works for every agent, hooks or not. The PATH carries the agent CLIs
-# (claude, cursor-agent) that summaries run through.
+# --- LaunchAgent: the daily pass at 09:00 ------------------------------------------------------------
+# Catches chats no hook recorded (Codex has none), summarises the last days' chats and files the
+# inbox, once a day so model calls stay few. launchd runs a missed time on wake. The PATH carries
+# the agent CLIs (claude, cursor-agent) the model calls run through.
 PLIST="$HOME/Library/LaunchAgents/com.flo.sync.plist"
 AGENT_PATH="$HOME/.local/bin"
 for cli in claude cursor-agent codex; do
@@ -123,10 +147,10 @@ cat > "$PLIST" <<EOF
 <dict>
   <key>Label</key><string>com.flo.sync</string>
   <key>ProgramArguments</key>
-  <array><string>$FLO</string><string>sync</string><string>--summarize</string><string>--quiet</string></array>
+  <array><string>$FLO</string><string>sync</string><string>--daily</string><string>--quiet</string></array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>$AGENT_PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>StartInterval</key><integer>300</integer>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
   <key>StandardErrorPath</key><string>$REPO/.flo/launchd.log</string>
   <key>StandardOutPath</key><string>$REPO/.flo/launchd.log</string>
 </dict>
@@ -134,10 +158,13 @@ cat > "$PLIST" <<EOF
 EOF
 launchctl bootout "gui/$(id -u)/com.flo.sync" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo "ok    LaunchAgent com.flo.sync (every 5 min, log in .flo/launchd.log)"
+echo "ok    LaunchAgent com.flo.sync (flo sync --daily at 09:00, log in .flo/launchd.log)"
 
 # --- first sync and the repo registry ---------------------------------------------------------------
+# Records every chat already here, without model calls. Filing them is `flo sync --backfill`, which
+# says what it would cost and asks first.
 "$FLO" sync
+echo "next  run 'flo sync --backfill' once to file the chats already on this machine"
 echo
 echo "Registered repositories:"
 shopt -s nullglob

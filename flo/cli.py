@@ -20,8 +20,9 @@ usage:
   flo [-a <agent>] [-m <model>] [<NAME>] ["<anything>"]   ask or change; read-only unless you approve
   flo new <NAME> ["<brief>"]      start a ticket folder and cd into it (optional: flo <NAME> does it)
   flo brief [<NAME>]              print what an agent should know before working the ticket
-  flo config [<key> <value>]      show or change settings: agent, model, summary_model
-  flo sync [--summarize]          record agent sessions into the repo (hooks run this for you)
+  flo config [<key> <value>]      show or change settings: agent, model, summary_model, brain_model
+  flo sync [--daily|--backfill]   record the chat that just ended (Stop hooks); --daily: summarise
+                                  and file the last days' chats (launchd); --backfill: onboarding
   flo clip                        save the clipboard image into the ticket and print a reference
   flo help [<command>]            this text, or one command's
 
@@ -70,7 +71,9 @@ Settings live in config.toml at the repo root, committed so every machine shares
   agent           runs flo's calls and summaries: claude or cursor     default: claude
   model           flo's own calls        default: sonnet on claude, the agent's own elsewhere
   summary_model   session summaries      default: haiku on claude, the agent's own elsewhere
-First match wins: a flag (-a, -m), FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL, config.toml, default.
+  brain_model     filing inbox sessions  default: opus on claude, the agent's own elsewhere
+First match wins: a flag (-a, -m), FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL / FLO_BRAIN_MODEL,
+config.toml, default.
 Model names are per agent (claude: sonnet, opus; cursor: see cursor-agent --list-models), so
 set model again after switching agent. An empty value goes back to the default.
 
@@ -100,15 +103,25 @@ examples:
   flo brief PROJ-2041
   flo brief                                     (ticket from the folder or branch you are in)""",
     "sync": """\
-usage: flo sync [--summarize] [--quiet]
+usage: flo sync [--daily | --backfill [--yes]] [--quiet]
 
-Copies new or grown agent sessions into sessions/, files each under its ticket (folder, branch, or
-ticket id mentioned) or the day's journal/, and commits. --summarize also writes summaries for
-finished sessions (up to 10 per run). The Stop hook and the LaunchAgent run this for you.
+Three passes, cheapest first. Each copies chats into workflows/<name>/sessions/, filed by rule
+(ticket folder, branch, or ticket id mentioned) or into workflows/_inbox/, and commits.
+
+  (no flag)    The chat that just ended, no model calls. Run by a Stop hook it records only the
+               chat that hook is about (its JSON on stdin); run by hand, every new or grown chat.
+  --daily      The once-a-day pass (the LaunchAgent at 09:00, or on wake if the Mac slept through
+               it): every chat a hook missed, a summary_model (Haiku) summary and title of at most
+               5 words for each finished chat of the last 3 days, then brain_model (Opus) files the
+               inbox into existing or new workflows, 40 chats per call.
+  --backfill   Onboarding, once per machine: every chat already on it, then brain_model files the
+               ones no rule placed from their titles. History is never summarised. Says how many
+               calls that is and asks first; --yes skips the question.
 
 examples:
   flo sync
-  flo sync --summarize""",
+  flo sync --daily
+  flo sync --backfill""",
     "clip": """\
 usage: flo clip
 
@@ -216,11 +229,39 @@ def cmd_brief(args):
 
 
 def cmd_sync(args):
-    reject_unknown_flags("sync", args, allowed=("--summarize", "--quiet"))
+    reject_unknown_flags("sync", args, allowed=("--daily", "--backfill", "--yes", "--quiet"))
     quiet = "--quiet" in args
-    sync.sync(quiet=quiet)
-    if "--summarize" in args:
+    if "--daily" in args and "--backfill" in args:
+        die("pick one: --daily or --backfill")
+    if "--daily" in args:
+        sync.sync(quiet=quiet)
         sync.summarise(quiet=quiet)
+        sync.file_inbox(quiet=quiet)
+    elif "--backfill" in args:
+        backfill(confirmed="--yes" in args)
+    else:
+        payload = {}
+        if not sys.stdin.isatty():
+            try:
+                payload = json.load(sys.stdin)
+            except json.JSONDecodeError:
+                pass
+        sync.sync(quiet=quiet, only=sync.hook_transcripts(payload))
+
+
+def backfill(confirmed):
+    sync.sync()
+    waiting = len(sync.inbox_waiting())
+    if not waiting:
+        print("flo backfill: nothing in the inbox to file")
+        return
+    calls = -(-waiting // sync.FILINGS_PER_CALL)
+    question = (f"File {waiting} inbox chat(s) with {config.get('brain_model') or 'the default model'}: "
+                f"{calls} call(s). Go ahead? [y/N]")
+    if not confirmed and terminal.ask_human(question).lower() != "y":
+        print("flo backfill: recorded, not filed. They wait in workflows/_inbox/ for the daily pass.")
+        return
+    sync.file_inbox()
 
 
 def cmd_config(args):

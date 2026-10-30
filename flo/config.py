@@ -1,18 +1,19 @@
 """flo's settings, in config.toml at the repo root: committed, so every machine shares them.
 
 Each value is, first match wins: a flag on the run (-a, -m), the environment, config.toml, then the
-default. Model defaults depend on the agent: Claude gets sonnet and haiku; any other agent uses its
-own default model unless one is set, since model names are not portable between agents.
+default. Model defaults depend on the agent: Claude gets sonnet, haiku and opus; any other agent uses
+its own default model unless one is set, since model names are not portable between agents.
 """
 import os
 import tomllib
 
 from . import record
 
-KEYS = ("agent", "model", "summary_model")
-ENVIRONMENT = {"agent": "FLO_AGENT", "model": "FLO_MODEL", "summary_model": "FLO_SUMMARY_MODEL"}
+KEYS = ("agent", "model", "summary_model", "brain_model")
+ENVIRONMENT = {"agent": "FLO_AGENT", "model": "FLO_MODEL", "summary_model": "FLO_SUMMARY_MODEL",
+               "brain_model": "FLO_BRAIN_MODEL"}
 DEFAULT_AGENT = "claude"
-MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku"}}
+MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku", "brain_model": "opus"}}
 
 
 def path():

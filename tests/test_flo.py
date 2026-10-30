@@ -203,7 +203,7 @@ class Sync(AgentRoots):
         ])
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(sync.sync(), 1)
-        files = list((self.repo / "sessions" / "claude").rglob("*.md"))
+        files = list((record.ticket_dir("PROJ-9") / "sessions").glob("*.md"))
         self.assertEqual(len(files), 1)
         text = files[0].read_text()
         self.assertIn("> why does PROJ-9 return 409?", text)
@@ -213,16 +213,29 @@ class Sync(AgentRoots):
         context = (record.ticket_dir("PROJ-9") / "context.md").read_text()
         self.assertIn("· session · 409 on invoice export POST", context)
         self.assertIn(str(files[0].relative_to(self.repo)), context)
-        self.assertEqual(git(self.repo, "status", "--porcelain", "sessions", "workflows/PROJ-9").strip(), "")
+        self.assertEqual(git(self.repo, "status", "--porcelain", "workflows/PROJ-9").strip(), "")
         self.assertEqual(sync.sync(quiet=True), 0, "an unchanged transcript is skipped")
 
-    def test_unroutable_session_goes_to_the_journal(self):
+    def test_unroutable_session_waits_in_the_inbox(self):
         self.write_session("bbbbbbbb-2222", [
             transcript_line("user", "2026-10-18T05:00:00Z", "adjust my dotfiles, UTF-8 please")])
         sync.sync(quiet=True)
-        journal = (self.repo / "journal" / "2026-10-18.md").read_text()
-        self.assertIn("adjust my dotfiles", journal)
+        inbox = list((record.ticket_dir(sync.INBOX) / "sessions").glob("*.md"))
+        self.assertEqual(len(inbox), 1)
+        self.assertIn("adjust my dotfiles", inbox[0].read_text())
         self.assertFalse(record.ticket_dir("UTF-8").exists())
+        self.assertNotIn(sync.INBOX, record.ticket_names())
+
+    def test_a_rule_takes_a_session_out_of_the_inbox(self):
+        path = self.write_session("bbbbbbbb-3333", [
+            transcript_line("user", "2026-10-18T05:00:00Z", "something vague")])
+        sync.sync(quiet=True)
+        with open(path, "a") as handle:
+            handle.write(transcript_line("user", "2026-10-18T05:10:00Z", "it is PROJ-1 after all") + "\n")
+        sync.sync(quiet=True)
+        self.assertEqual(list((record.ticket_dir(sync.INBOX) / "sessions").glob("*.md")), [])
+        self.assertEqual(len(list((record.ticket_dir("PROJ-1") / "sessions").glob("*.md"))), 1)
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
 
     def test_branch_and_folder_name_routing(self):
         record.ensure_ticket("summary-card-non-sticky")
@@ -248,19 +261,197 @@ class Sync(AgentRoots):
         state[str(path)]["mtime"] -= 3600
         sync.save_state(state)
         real = sync.summarise_text
-        sync.summarise_text = lambda transcript: "Balance is cached for 5 min.\n\n**Decisions** none"
+        sync.summarise_text = lambda transcript: ("Balance is cached for 5 min.\n\n**Decisions** none",
+                                                  "balance cache window")
         try:
             self.assertEqual(sync.summarise(quiet=True), 1)
         finally:
             sync.summarise_text = real
-        session_md = next((self.repo / "sessions").rglob("*.md")).read_text()
+        session_md = next((record.ticket_dir("PROJ-1") / "sessions").glob("*.md")).read_text()
         self.assertIn("## Summary\n\nBalance is cached", session_md)
         context = (record.ticket_dir("PROJ-1") / "context.md").read_text()
-        self.assertIn("· session · Balance is cached for 5 min.", context)
+        self.assertIn("· session · balance cache window", context)
         with open(path, "a") as handle:
             handle.write(transcript_line("user", "2026-10-18T09:05:00Z", "one more thing") + "\n")
         sync.sync(quiet=True)
-        self.assertIn("Balance is cached", next((self.repo / "sessions").rglob("*.md")).read_text())
+        self.assertIn("Balance is cached",
+                      next((record.ticket_dir("PROJ-1") / "sessions").glob("*.md")).read_text())
+
+
+class Filing(AgentRoots):
+    """The inbox, summarised, then filed by the brain model (stubbed: no real model calls)."""
+    def setUp(self):
+        super().setUp()
+        self.real_call = sync.call_model
+        self.calls = []
+
+    def tearDown(self):
+        sync.call_model = self.real_call
+        super().tearDown()
+
+    def inbox_session(self, name, prompt, title):
+        path = self.write_session(name, [transcript_line("user", "2026-10-18T05:00:00Z", prompt)])
+        sync.sync(quiet=True)
+        state = sync.load_state()
+        state[str(path)].update(title=title, summarised_mtime=state[str(path)]["mtime"])
+        sync.save_state(state)
+        return path
+
+    def answer(self, text):
+        def call(prompt, model):
+            self.calls.append((prompt, model))
+            return text
+        sync.call_model = call
+
+    def test_summary_asks_for_a_short_title(self):
+        self.answer("Fixed it.\n\nTITLE: whitelist 401 on staging gateway today")
+        self.assertEqual(sync.summarise_text("transcript"), ("Fixed it.", "whitelist 401 on staging gateway"))
+        self.assertEqual(self.calls[0][1], "haiku")
+
+    def test_brain_files_into_new_and_existing_workflows(self):
+        self.inbox_session("aaaaaaaa-0001", "why does the whitelist return 401", "whitelist 401")
+        self.inbox_session("bbbbbbbb-0002", "same 401 again", "whitelist 401 again")
+        self.inbox_session("cccccccc-0003", "the balance is wrong", "balance")
+        self.answer("aaaaaaaa login-redirect-401\nbbbbbbbb login-redirect-401\ncccccccc PROJ-1")
+        self.assertEqual(sync.file_inbox(quiet=True), 3)
+        self.assertEqual(self.calls[0][1], "opus")
+        self.assertIn("- PROJ-1:", self.calls[0][0])
+        self.assertEqual(len(list((record.ticket_dir("login-redirect-401") / "sessions").glob("*.md"))), 2)
+        self.assertIn("· session · whitelist 401 again",
+                      (record.ticket_dir("login-redirect-401") / "context.md").read_text())
+        self.assertIn("· session · balance", (record.ticket_dir("PROJ-1") / "context.md").read_text())
+        self.assertEqual(list((record.ticket_dir(sync.INBOX) / "sessions").glob("*.md")), [])
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
+
+    def test_bad_answers_leave_the_session_in_the_inbox(self):
+        self.inbox_session("dddddddd-0004", "something", "something")
+        self.answer("dddddddd this-name-has-far-too-many-words\nzzzzzzzz other")
+        self.assertEqual(sync.file_inbox(quiet=True), 0)
+        self.answer("")
+        self.assertEqual(sync.file_inbox(quiet=True), 0)
+        self.assertEqual(len(list((record.ticket_dir(sync.INBOX) / "sessions").glob("*.md"))), 1)
+
+    def age(self, path, seconds):
+        """Backdates the transcript itself, so every later sync agrees on its age."""
+        moment = path.stat().st_mtime - seconds
+        os.utime(path, (moment, moment))
+        sync.sync(quiet=True)
+
+    def test_old_history_costs_no_summary_but_is_filed_from_its_title(self):
+        path = self.write_session("abababab-0006", [
+            transcript_line("user", "2026-09-01T05:00:00Z", "why is the dashboard css not loading")])
+        sync.sync(quiet=True)
+        self.age(path, sync.SUMMARY_MAX_AGE + 60)
+        self.answer("abababab dashboard-css-loading")
+        self.assertEqual(sync.summarise(quiet=True), 0)
+        self.assertEqual(self.calls, [], "history is never sent to the summary model")
+        self.assertEqual(sync.file_inbox(quiet=True), 1)
+        self.assertIn("· why is the dashboard css not loading", self.calls[0][0])
+        self.assertIn("· session · why is the dashboard css not loading",
+                      (record.ticket_dir("dashboard-css-loading") / "context.md").read_text())
+
+    def test_failing_calls_stop_until_the_transcript_changes(self):
+        path = self.write_session("cdcdcdcd-0007", [transcript_line("user", "2026-10-18T05:00:00Z", "hi")])
+        sync.sync(quiet=True)
+        self.age(path, 3600)
+        self.answer("")
+        for _ in range(sync.MAX_TRIES + 2):
+            sync.summarise(quiet=True)
+        self.assertEqual(len(self.calls), sync.MAX_TRIES)
+        with open(path, "a") as handle:
+            handle.write(transcript_line("user", "2026-10-18T05:10:00Z", "more") + "\n")
+        sync.sync(quiet=True)
+        self.age(path, 3600)
+        sync.summarise(quiet=True)
+        self.assertEqual(len(self.calls), sync.MAX_TRIES + 1, "a changed transcript gets a fresh try")
+
+    def test_a_failing_brain_stops_after_max_tries(self):
+        self.inbox_session("efefefef-0008", "something", "something")
+        self.answer("nonsense")
+        for _ in range(sync.MAX_TRIES + 2):
+            sync.file_inbox(quiet=True)
+        self.assertEqual(len(self.calls), sync.MAX_TRIES)
+
+    def test_a_stop_hook_records_only_its_own_chat(self):
+        mine = self.write_session("a1a1a1a1-0009", [transcript_line("user", "2026-10-18T05:00:00Z", "mine")])
+        self.write_session("b2b2b2b2-0010", [transcript_line("user", "2026-10-18T05:00:00Z", "other")])
+        self.answer("unused")
+        stdin = io.StringIO(json.dumps({"transcript_path": str(mine), "hook_event_name": "Stop"}))
+        stdin.isatty = lambda: False
+        real_stdin, sys.stdin = sys.stdin, stdin
+        try:
+            self.assertEqual(run_cli("sync", "--quiet")[0], 0)
+        finally:
+            sys.stdin = real_stdin
+        self.assertEqual(list(sync.load_state()), [str(mine)])
+        self.assertEqual(self.calls, [], "flo sync never calls a model")
+
+    def test_cursor_hook_names_its_chat_by_conversation_id(self):
+        folder = cursor.PROJECTS / "Users-x" / "agent-transcripts" / "c0ffee"
+        folder.mkdir(parents=True)
+        (folder / "c0ffee.jsonl").write_text("{}\n")
+        self.assertEqual(sync.hook_transcripts({"conversation_id": "c0ffee"}), [folder / "c0ffee.jsonl"])
+        self.assertIsNone(sync.hook_transcripts({"conversation_id": "missing"}))
+        self.assertIsNone(sync.hook_transcripts({}))
+
+    def test_daily_summarises_recent_chats_then_files_the_inbox(self):
+        path = self.write_session("c3c3c3c3-0011", [transcript_line("user", "2026-10-18T05:00:00Z", "hi")])
+        sync.sync(quiet=True)
+        self.age(path, 3600)
+        answers = iter(["Did a thing.\n\nTITLE: the thing", "c3c3c3c3 the-thing"])
+        sync.call_model = lambda prompt, model: (self.calls.append(model), next(answers))[1]
+        self.assertEqual(run_cli("sync", "--daily", "--quiet")[0], 0)
+        self.assertEqual(self.calls, ["haiku", "opus"])
+        self.assertIn("· session · the thing", (record.ticket_dir("the-thing") / "context.md").read_text())
+
+    def test_backfill_files_history_after_a_yes(self):
+        path = self.write_session("d4d4d4d4-0012", [transcript_line("user", "2026-09-01T05:00:00Z", "old")])
+        sync.sync(quiet=True)
+        self.age(path, sync.SUMMARY_MAX_AGE + 60)
+        self.answer("d4d4d4d4 old-work")
+        code, out, _ = run_cli("sync", "--backfill", "--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual([model for _, model in self.calls], ["opus"], "history is never summarised")
+        self.assertTrue((record.ticket_dir("old-work") / "context.md").exists())
+
+    def test_unsummarised_sessions_wait_for_their_summary(self):
+        self.write_session("eeeeeeee-0005", [transcript_line("user", "2026-10-18T05:00:00Z", "hi")])
+        sync.sync(quiet=True)
+        self.answer("eeeeeeee somewhere")
+        self.assertEqual(sync.file_inbox(quiet=True), 0)
+        self.assertEqual(self.calls, [])
+
+
+class Migration(AgentRoots):
+    def test_old_layout_moves_into_workflows(self):
+        path = self.write_session("ffffffff-7777", [
+            transcript_line("user", "2026-10-18T05:00:00Z", "PROJ-1 old chat")])
+        loose = self.write_session("99999999-8888", [
+            transcript_line("user", "2026-10-18T06:00:00Z", "unfiled old chat")])
+        old_ticketed = self.repo / "sessions" / "claude" / "2026-10" / "2026-10-18-ffffffff.md"
+        old_loose = self.repo / "sessions" / "claude" / "2026-10" / "2026-10-18-99999999.md"
+        journal = self.repo / "journal" / "2026-10-18.md"
+        for file in (old_ticketed, old_loose, journal):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("old\n")
+        context = record.ticket_dir("PROJ-1") / "context.md"
+        context.write_text(record.add_entry(context.read_text(), "2026-10-18", "session · old",
+                                            f"`{old_ticketed.relative_to(self.repo)}`"))
+        record.commit([old_ticketed, old_loose, journal, context], "old layout")
+        sync.save_state({
+            str(path): {"file": str(old_ticketed.relative_to(self.repo)), "tickets": ["PROJ-1"],
+                        "size": path.stat().st_size, "mtime": path.stat().st_mtime},
+            str(loose): {"file": str(old_loose.relative_to(self.repo)), "journaled": True,
+                         "size": loose.stat().st_size, "mtime": loose.stat().st_mtime}})
+        sync.sync(quiet=True)
+        self.assertFalse((self.repo / "sessions").exists())
+        self.assertFalse((self.repo / "journal").exists())
+        moved = record.ticket_dir("PROJ-1") / "sessions" / old_ticketed.name
+        self.assertEqual(moved.read_text(), "old\n")
+        self.assertIn(str(moved.relative_to(self.repo)), context.read_text())
+        self.assertTrue((record.ticket_dir(sync.INBOX) / "sessions" / old_loose.name).exists())
+        self.assertNotIn("journaled", sync.load_state()[str(loose)])
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
 
 
 def run_cli(*args):
@@ -300,7 +491,7 @@ class Cursor(AgentRoots):
         self.write_chat("Users-x", "c2", [{"role": "user", "message": {"content": [{"type": "text",
             "text": "<user_query>why does PROJ-9 fail</user_query>"}]}}])
         sync.sync(quiet=True)
-        self.assertEqual(len(list((self.repo / "sessions" / "cursor").rglob("*.md"))), 1)
+        self.assertEqual(len(list((record.ticket_dir("PROJ-9") / "sessions").glob("*.md"))), 1)
         self.assertIn("cursor session", (record.ticket_dir("PROJ-9") / "context.md").read_text())
 
     def test_flo_own_cursor_runs_are_skipped(self):

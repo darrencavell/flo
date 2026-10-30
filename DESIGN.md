@@ -17,8 +17,8 @@ is optional.
 | Layer | Path | Written by | Loaded |
 |---|---|---|---|
 | Ticket record | `workflows/<ticket>/context.md` | flo | its index, via `flo brief` |
-| Session | `sessions/<agent>/<YYYY-MM>/<date>-<sid8>.md` | `flo sync` | only when opened |
-| Journal | `journal/<date>.md` | `flo sync` | never automatically |
+| Session | `workflows/<name>/sessions/<date>-<sid8>.md` | `flo sync` | only when opened |
+| Inbox | `workflows/_inbox/sessions/<date>-<sid8>.md` | `flo sync` | never automatically |
 | Change log | `workflows/<ticket>/logs/<ts>.md` | `flo` | only when opened |
 | Trace | `workflows/<ticket>/logs/<ts>.trace.log` | `flo` | only when opened |
 
@@ -82,20 +82,57 @@ Reads every agent's transcripts whose size or mtime changed since the last run (
    ticket the prompts mention most. A prompt mention is an id whose prefix an existing ticket
    already uses (or listed in `FLO_TICKET_PREFIXES`), or the exact name of an existing ticket
    folder. A plain `[A-Z]+-\d+` would file chats under `UTF-8`. A ticket id creates its folder.
-4. Routed: a `session` entry in that ticket. Unrouted: one line in the day's journal. A session
-   that later mentions a ticket gets an entry there too.
+4. Routed: the file goes to `workflows/<ticket>/sessions/` with a `session` entry in that ticket.
+   Unrouted: the file waits in `workflows/_inbox/sessions/` (`_inbox` is not a valid workflow name,
+   so it never collides with one). A session that later meets a rule leaves the inbox for that
+   ticket; one that later mentions another ticket keeps its file and gets an entry there too.
+
+One folder per piece of work, whichever agent the chat ran in: the agent is in each file's header,
+not its path, so a ticket worked in both Claude and Cursor reads as one history.
 
 Subagent transcripts are skipped (Claude and Cursor both keep them in a `subagents/` folder); their
 results already sit in the parent's tool results.
 
-**Summaries:** `flo sync --summarize` summarises sessions idle for 30 minutes whose summary is
-missing or older than the transcript, newest first, 10 per run, through the configured agent's
-`summary_command` (Claude: `claude -p --model haiku --tools "" --no-session-persistence`). The
-model call runs outside the lock.
+**Three passes, cheapest first.** Model calls are the cost, so each pass makes only the ones it
+needs:
 
-**Triggers:** the LaunchAgent runs `flo sync --summarize` every 5 minutes, the one trigger that
-works for every agent. Claude's Stop hook and Cursor's `stop` hook (`~/.cursor/hooks.json`) also
-run `flo sync --quiet`, so their chats land the moment they end.
+| Pass | Run by | Records | Model calls |
+|---|---|---|---|
+| `flo sync` | Claude Stop hook, Cursor `stop` hook | the chat the hook is about | none |
+| `flo sync --daily` | the LaunchAgent at 09:00 (on wake if missed) | every new or grown chat | Haiku per recent chat, Opus per 40 inbox chats |
+| `flo sync --backfill` | you, once per machine | every chat on the machine | Opus per 40 inbox chats, after a y/N |
+
+The hook pass reads the hook's JSON on stdin: Claude sends `transcript_path`, Cursor sends
+`conversation_id`, which names its chat folder. Without either (run by hand) it checks every
+transcript, a stat each. The daily pass also catches chats no hook saw: Codex has no hook.
+
+**Summaries** (daily pass): every session idle for 30 minutes, changed within the last 3 days, whose
+summary is missing or older than the transcript, newest first, through the configured agent's
+`summary_command` with `summary_model` (Claude: `claude -p --model haiku --tools ""
+--no-session-persistence`). The summary ends with a `TITLE:` of at most 5 words, which becomes the
+session's heading in `context.md`. The model call runs outside the lock.
+
+**Filing the inbox** (daily and backfill passes): every settled inbox session goes to `brain_model`
+(Opus on Claude), 40 per call. Each call carries the existing workflows with their newest headings,
+and each chat's date, cwd, title and summary first line, never the transcript. It answers
+`<id> <workflow>` per chat, an existing name or a new kebab-case one of at most 5 words; flo moves
+the file and adds the entry. A malformed line, an unknown id or a longer name is dropped and that
+chat waits for the next daily pass.
+
+**No tokens on history:** a chat last changed more than 3 days ago is never summarised; the brain
+files it from its own title (and the first line of a summary it already has). Resuming an old chat
+changes its transcript, which makes it new again. Each session gets at most 3 summary calls and 3
+filing calls (`summary_tries`, `filing_tries` in the sync state); a sync drops both counts when the
+transcript changes, so a failing call is not retried every day forever.
+Three models, three jobs: Haiku reads each recent transcript once, Opus only ever sees short
+digests, Sonnet does the work in `flo "<text>"`.
+
+**Old layout:** a sync that finds `sessions/<agent>/` or `journal/` moves each recorded session to
+its first ticket's `sessions/` (or the inbox), repoints the `context.md` entries naming the old path,
+and deletes both folders, in one commit.
+
+**Commits:** every pass commits what it wrote, only those paths, itself. A clean `git status` after
+a sync is expected: the record is in `git log`, not in uncommitted changes.
 
 ## Recall: `flo brief`
 
@@ -152,9 +189,10 @@ Permission mode is `auto`, so Claude Code's own classifier still applies inside 
 ## Settings: `config.toml`
 
 Committed at the repo root, so every machine shares it. Keys: `agent` (runs flo's calls and
-summaries, default `claude`), `model` and `summary_model`. Each is, first match wins: a flag
-(`-a`, `-m`), `FLO_AGENT` / `FLO_MODEL` / `FLO_SUMMARY_MODEL`, `config.toml`, the default. Model
-defaults depend on the agent: `sonnet` and `haiku` on Claude, the agent's own default elsewhere,
+summaries, default `claude`), `model`, `summary_model` and `brain_model`. Each is, first match
+wins: a flag (`-a`, `-m`), `FLO_AGENT` / `FLO_MODEL` / `FLO_SUMMARY_MODEL` / `FLO_BRAIN_MODEL`,
+`config.toml`, the default. Model defaults depend on the agent: `sonnet`, `haiku` and `opus` on
+Claude, the agent's own default elsewhere,
 because model names do not carry between agents. For the same reason `-a` without `-m` uses the
 switched-to agent's default rather than the configured model. `flo config` shows each value and
 where it came from; `flo config <key> <value>` writes and commits it.
@@ -162,7 +200,7 @@ where it came from; `flo config <key> <value>` writes and commits it.
 ## Parallel safety
 
 - A session writes only its own file.
-- Every shared write (`context.md`, journal, sync state) and every commit runs under one `flock`
+- Every shared write (`context.md`, sync state) and every commit runs under one `flock`
   on `.flo/repo.lock`, re-reading the file inside the lock.
 - `git commit -- <paths>` commits exactly the paths that operation wrote, so a parallel writer's
   staged files are never swept in.
@@ -202,7 +240,7 @@ Stdlib Python, no dependencies. `bin/flo` launches `flo.cli`.
 | `record.py` | paths, ticket resolution, entry format, brief, lock, commit |
 | `runner.py` | the headless call (stream, heartbeat, timeout), NEED_INPUT loop |
 | `agents/` | one module per agent: transcript reader, command line, stream parser |
-| `sync.py` | routing, session rendering, journal, summaries |
+| `sync.py` | routing, session rendering, summaries, inbox filing, layout migration |
 | `terminal.py` | editor, clipboard, human prompts, role-tagged output |
 
 An unknown `-x` option is an error for every command, so `flo new --help` prints help instead of

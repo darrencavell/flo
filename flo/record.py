@@ -239,17 +239,25 @@ def write_entry(record, heading, body, message, extra_paths=()):
         commit([record, *extra_paths], message)
 
 
-def commit(paths, message):
-    """Commits exactly `paths`. `git commit -- <paths>` ignores whatever else is staged, so a
-    parallel writer's files are never swept into this commit. Call it holding the repo lock."""
-    relative = [str(Path(p).resolve().relative_to(ROOT.resolve())) for p in paths if Path(p).exists()]
-    if not relative:
-        return
+def commit(paths, message, removed=()):
+    """Commits exactly `paths`, plus the deletion of `removed` (files flo moved or retired).
+    `git commit -- <paths>` ignores whatever else is staged, so a parallel writer's files are never
+    swept into this commit. Call it holding the repo lock."""
     git = ["git", "-C", str(ROOT)]
-    subprocess.run([*git, "add", "--", *relative], check=True)
-    if subprocess.run([*git, "diff", "--cached", "--quiet", "--", *relative]).returncode == 0:
+    relative = [str(Path(p).resolve().relative_to(ROOT.resolve())) for p in paths if Path(p).exists()]
+    gone = [str(Path(p).resolve().relative_to(ROOT.resolve())) for p in removed if not Path(p).exists()]
+    gone = subprocess.run([*git, "ls-files", "-z", "--", *gone], capture_output=True,
+                          text=True).stdout.split("\0")[:-1] if gone else []
+    if not relative and not gone:
         return
-    subprocess.run([*git, "commit", "-q", "--no-verify", "-m", message, "--", *relative], check=True)
+    if relative:
+        subprocess.run([*git, "add", "--", *relative], check=True)
+    if gone:
+        subprocess.run([*git, "rm", "-q", "--cached", "--", *gone], check=True)
+    if subprocess.run([*git, "diff", "--cached", "--quiet", "--", *relative, *gone]).returncode == 0:
+        return
+    subprocess.run([*git, "commit", "-q", "--no-verify", "-m", message, "--", *relative, *gone],
+                   check=True)
 
 
 def assets_in(text, folder):
