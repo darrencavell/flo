@@ -31,13 +31,29 @@ machine and a personal one at home:
 
 ```bash
 git clone git@github.com:you/flo-personal.git ~/Documents/flo-personal
-flo config data ~/Documents/flo-personal
+git clone git@github.com:you/flo-work.git ~/Documents/flo-work      # read-only here
+flo config data ~/Documents/flo-personal:~/Documents/flo-work
 ```
 
 Several roots are allowed, separated by `:` — reads span all of them, writes go to the first. That
-is how a machine can search the other machine's archive without ever writing to it. `FLO_DATA`
+is how a machine searches the other machine's archive without ever writing to it. `FLO_DATA`
 overrides the setting for one shell. Unset, flo keeps everything in the code repo, its original
 single-repo shape.
+
+`data` is the one setting that is **not** committed: it lives in `config.local.toml`, which is
+gitignored, because which data repo a machine writes to is a property of the machine — the office
+Mac writes to `flo-work` and the personal one to `flo-personal`. Everything else in `config.toml`
+is shared.
+
+Moving an existing machine onto the split repos is one command:
+
+```bash
+~/Documents/flo/bin/reclone-after-split work      # or: personal
+```
+
+It bundles the old mixed repo, refuses to run on uncommitted or unpushed work, re-clones code and
+data separately, writes the local `data` key, reruns `install.sh`, and greps to prove no folders
+from the other side arrived. The old directory is renamed, not deleted.
 
 Each data root keeps its own `.flo/sync-state.json`, so two machines sharing one data repo never
 clobber each other's idea of which chats are filed.
@@ -69,12 +85,14 @@ The code repo:
 
 ```
 bin/flo                         launcher
+bin/reclone-after-split         moves a machine onto the split repos, once
 flo/                            the code (stdlib Python): cli, config, record, runner, sync,
                                 terminal
 flo/agents/                     one module per agent: claude, cursor, codex
 tests/                          python3 -m unittest discover -s tests
 BRAIN.md                        what every agent is told about flo
 config.toml                     settings shared by every machine (created by flo config)
+config.local.toml               this machine's `data` roots, gitignored
 ```
 
 A data repo:

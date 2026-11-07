@@ -26,7 +26,7 @@ def make_repo(workflows=True, gitignore=True):
     subprocess.run(["git", "-C", str(folder), "config", "user.email", "test@test"], check=True)
     subprocess.run(["git", "-C", str(folder), "config", "user.name", "test"], check=True)
     if gitignore:
-        (folder / ".gitignore").write_text(".flo/\nworkflows/*/trees/\n")
+        (folder / ".gitignore").write_text(".flo/\nconfig.local.toml\nworkflows/*/trees/\n")
         subprocess.run(["git", "-C", str(folder), "add", ".gitignore"], check=True)
     subprocess.run(["git", "-C", str(folder), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
     if workflows:
@@ -870,6 +870,17 @@ class Filing(AgentRoots):
         sync.sync(quiet=True)
         self.assertEqual(sync.load_state(), before, "a second sync must not adopt it again")
 
+    def test_adopting_a_session_whose_source_is_still_here_reuses_its_key(self):
+        """Otherwise the next sync would read the live source, not recognise the session, and record
+        a second copy of it."""
+        path = self.inbox_session("fcfcfcfc-0015", "something", "something")
+        sync.save_state({})
+        sync.sync(quiet=True)
+        self.assertEqual(list(sync.load_state()), [str(path)])
+        self.assertEqual(len(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md"))), 1)
+        sync.sync(quiet=True)
+        self.assertEqual(len(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md"))), 1)
+
     def test_retarget_rewrites_the_header_without_touching_the_turns(self):
         text = ("---\nagent: claude\nsession: abc\nticket: old-chat\n---\n\n# t\n\n"
                 "## Transcript\n\n### you · 2026-10-18 10:00\n\n> keep me\n")
@@ -1235,24 +1246,59 @@ class Config(RepoTest):
         code, _, err = run_cli("config", "colour", "blue")
         self.assertEqual(code, 1)
 
-    def test_data_is_stored_and_checked(self):
+    def test_data_is_machine_local_and_never_committed(self):
+        """Which data repo a machine writes to is a property of the machine: the office Mac writes
+        to flo-work and this one to flo-personal, so a committed value would fight between them."""
         other = make_repo()
         with contextlib.redirect_stdout(io.StringIO()):
             cli.main(["config", "data", str(other)])
-        self.assertIn(f'data = "{other}"', (self.repo / "config.toml").read_text())
+        local = self.repo / "config.local.toml"
+        self.assertIn(f'data = "{other}"', local.read_text())
+        self.assertFalse((self.repo / "config.toml").exists(), "data must not reach config.toml")
+        self.assertEqual(git(self.repo, "log", "--oneline").count("flo config"), 0)
+        self.assertIn("config.local.toml", (self.repo / ".gitignore").read_text())
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "",
+                         "the local file is ignored, so it leaves the tree clean")
         self.assertEqual(record.resolve_data_roots(self.repo), [other])
+        self.assertEqual(config.lookup("data")[1], "config.local.toml")
+
+    def test_several_roots_and_clearing_them(self):
+        first, second = make_repo(), make_repo()
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["config", "data", f"{first}{os.pathsep}{second}"])
+        self.assertEqual(record.resolve_data_roots(self.repo), [first, second])
+        _, out, _ = run_cli("config", "data")
+        self.assertEqual(out.strip(), f"{self.repo}")      # the live roots of this process
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["config", "data", ""])
+        self.assertFalse((self.repo / "config.local.toml").exists())
+        self.assertEqual(record.resolve_data_roots(self.repo), [self.repo])
+
+    def test_a_bad_data_path_is_refused(self):
         code, _, err = run_cli("config", "data", "/no/such/place")
         self.assertEqual(code, 1)
         self.assertIn("no such directory", err)
 
-    def test_setting_a_model_keeps_the_data_key(self):
+    def test_committed_and_local_settings_coexist(self):
         other = make_repo()
         with contextlib.redirect_stdout(io.StringIO()):
             cli.main(["config", "data", str(other)])
             cli.main(["config", "model", "opus"])
-        text = (self.repo / "config.toml").read_text()
-        self.assertIn(f'data = "{other}"', text)
-        self.assertIn('model = "opus"', text)
+        self.assertIn(f'data = "{other}"', (self.repo / "config.local.toml").read_text())
+        committed = (self.repo / "config.toml").read_text()
+        self.assertIn('model = "opus"', committed)
+        self.assertNotIn("data", committed)
+        self.assertEqual(config.get("model"), "opus")
+        self.assertEqual(record.resolve_data_roots(self.repo), [other])
+
+    def test_a_committed_data_default_still_works_but_local_wins(self):
+        committed, local = make_repo(), make_repo()
+        (self.repo / "config.toml").write_text(f'data = "{committed}"\n')
+        self.assertEqual(record.resolve_data_roots(self.repo), [committed])
+        (self.repo / "config.local.toml").write_text(f'data = "{local}"\n')
+        self.assertEqual(record.resolve_data_roots(self.repo), [local])
+        os.environ["FLO_DATA"] = str(committed)
+        self.assertEqual(record.resolve_data_roots(self.repo), [committed], "the env wins over both")
 
 
 class Display(unittest.TestCase):

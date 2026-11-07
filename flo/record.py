@@ -47,22 +47,30 @@ def forget():
     _cache.clear()
 
 
+CONFIG_FILES = ("config.local.toml", "config.toml")   # machine-local first, then the committed one
+
+
 def config_data_roots(root):
-    """The `data` key in config.toml: one path or a list. Read here rather than through config.py,
-    which imports this module."""
-    try:
-        with open(Path(root) / "config.toml", "rb") as handle:
-            value = tomllib.load(handle).get("data")
-    except (OSError, tomllib.TOMLDecodeError):
-        return []
-    if isinstance(value, str):
-        value = value.split(os.pathsep)
-    return [str(entry) for entry in (value or [])]
+    """The `data` key: one path or a list. `config.local.toml` is gitignored and wins, because which
+    data repo a machine writes to is a property of the machine — the office Mac writes to flo-work
+    and this one to flo-personal, so a committed value would fight between them.
+
+    Read here rather than through config.py, which imports this module."""
+    for name in CONFIG_FILES:
+        try:
+            with open(Path(root) / name, "rb") as handle:
+                value = tomllib.load(handle).get("data")
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if value:
+            return [str(entry) for entry in
+                    (value.split(os.pathsep) if isinstance(value, str) else value)]
+    return []
 
 
 def resolve_data_roots(root):
-    """Where workflows/ live, in order: FLO_DATA, else config.toml's `data`, else the code clone
-    itself (one repo, flo's original shape)."""
+    """Where workflows/ live, in order: FLO_DATA, else the `data` key, else the code clone itself
+    (one repo, flo's original shape)."""
     found = [p for p in os.environ.get("FLO_DATA", "").split(os.pathsep) if p.strip()]
     found = found or config_data_roots(root)
     roots, seen = [], set()

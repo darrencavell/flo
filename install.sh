@@ -165,13 +165,14 @@ echo "ok    LaunchAgent com.flo.sync (flo sync --daily at 09:00, log in .flo/lau
 # key in config.toml (or FLO_DATA) points. Unset, flo keeps everything in this one repo.
 echo
 echo "Data roots (workflows/ live here; the first one is written to):"
-"$FLO" config | sed -n 's/^data = /  /p'
 missing=0
-"$FLO" config | sed -n 's/^data = \(.*\)   (.*/\1/p' | tr ':' '\n' | while read -r root; do
+while IFS= read -r root; do
   [ -z "$root" ] && continue
-  [ -d "$root" ] || { echo "  MISSING $root"; missing=1; }
-done
-[ "$missing" -eq 0 ] || echo "  fix with: flo config data <path>[:<path>]"
+  if [ -d "$root" ]; then echo "  ok      $root"; else echo "  MISSING $root"; missing=1; fi
+done <<EOF
+$("$FLO" config data | tr ':' '\n')
+EOF
+[ "$missing" -eq 0 ] || echo "  fix with: flo config data <path>[:<path>]  (per machine, not committed)"
 
 # Records every chat already here, without model calls. Filing them is `flo sync --backfill`, which
 # says what it would cost and asks first.

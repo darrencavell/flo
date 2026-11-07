@@ -16,8 +16,13 @@ is optional.
 ## Repositories: code and data are separate
 
 `~/Documents/flo` is the code. `workflows/` lives in one or more **data roots**, set by the `data`
-key in `config.toml` or `FLO_DATA`: reads span every root, writes go to the first. Unset, data stays
-in the code repo — flo's original single-repo shape, and still what a fresh install does.
+key or `FLO_DATA`: reads span every root, writes go to the first. Unset, data stays in the code
+repo — flo's original single-repo shape, and still what a fresh install does.
+
+`data` is the one setting that is not committed. It lives in `config.local.toml`, gitignored,
+because which data repo a machine writes to is a property of the machine: the office Mac writes to
+`flo-work` and the personal one to `flo-personal`, so a committed value would fight between them.
+`bin/reclone-after-split` is what moves a machine over, once.
 
 Why split. The archive is private raw transcripts, and work and personal material do not belong in
 one remote. But the forcing reason was a bug: `.flo/` is gitignored, so `sync-state.json` is

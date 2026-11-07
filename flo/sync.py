@@ -387,8 +387,10 @@ def adopt(state):
     machine. That was the orphaned-inbox bug: 11 sessions waiting, 4 of them known. Fixed here, at
     the point where it bites, rather than per machine.
 
-    An adopted session has no source to re-read, so its key is synthetic and its own transcript
-    counts as settled: nothing could summarise it now anyway."""
+    The entry is keyed by the source the transcript names, whenever that file is still here, so a
+    later sync recognises the session rather than recording it a second time. Only when the source
+    is gone does the key become synthetic — and then the transcript counts as settled, because
+    nothing could summarise it now anyway."""
     known = {entry.get("file") for entry in state.values()}
     found = []
     for path in sorted((record.chat_dir(INBOX) / "sessions").glob("*.md")):
@@ -397,8 +399,10 @@ def adopt(state):
         session = recorded_session(path)
         if not session:
             continue
-        stat = path.stat()
-        state[f"recorded/{session.session_id}.md"] = {
+        source = Path(session.source) if session.source else None
+        live = bool(source and source.is_file())
+        stat = (source if live else path).stat()
+        state[str(source) if live else f"recorded/{session.session_id}.md"] = {
             "file": recorded(path), "size": stat.st_size, "mtime": stat.st_mtime,
             "summarised_mtime": stat.st_mtime, "title": session_title(session)}
         found.append(path)

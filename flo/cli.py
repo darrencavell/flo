@@ -76,10 +76,15 @@ Settings live in config.toml at the code repo's root, committed so every machine
   model           flo's own calls        default: sonnet on claude, the agent's own elsewhere
   summary_model   session summaries      default: haiku on claude, the agent's own elsewhere
   brain_model     filing and state of play  default: opus on claude, the agent's own elsewhere
+
+One key is machine-local, kept in config.local.toml, which is gitignored and never committed:
   data            where workflows/ live: one path, or several separated by ':' (reads span all of
                   them, writes go to the first). Unset means the code repo itself.
+It has to be local, because which data repo a machine writes to is a property of the machine: the
+office Mac writes to flo-work and this one to flo-personal.
+
 First match wins: a flag (-a, -m), FLO_DATA / FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL /
-FLO_BRAIN_MODEL, config.toml, default.
+FLO_BRAIN_MODEL, config.local.toml, config.toml, default.
 Model names are per agent (claude: sonnet, opus; cursor: see cursor-agent --list-models), so
 set model again after switching agent. An empty value goes back to the default.
 
@@ -87,6 +92,7 @@ examples:
   flo config                     (show current values and where each comes from)
   flo config model opus
   flo config data ~/Documents/flo-personal
+  flo config data ~/Documents/flo-personal:~/Documents/flo-work   (write first, read both)
   flo config model ""            (back to the default)""",
     "new": """\
 usage: flo new <NAME> ["<brief>"]
@@ -361,6 +367,11 @@ def cmd_config(args):
         print(f"data = {os.pathsep.join(str(root) for root in record.DATA_ROOTS)}"
               f"   ({config.lookup('data')[1]})")
         return
+    if len(args) == 1 and args[0] in config.ALL_KEYS:
+        # one key, bare value: what a script wants, such as install.sh checking the data roots
+        print(os.pathsep.join(str(root) for root in record.DATA_ROOTS) if args[0] == "data"
+              else config.get(args[0]) or "")
+        return
     if len(args) != 2 or args[0] not in config.ALL_KEYS:
         die(f"usage: flo config <key> <value>, keys: {', '.join(config.ALL_KEYS)}")
     key, value = args
@@ -371,8 +382,10 @@ def cmd_config(args):
             if not Path(entry).expanduser().is_dir():
                 die(f"no such directory: {entry}")
     config.set_value(key, value)
-    print(f"{key} = {value or '(default)'} (saved to config.toml and committed)"
-          + ("\n      open a new shell, or unset FLO_DATA, for it to take effect"
+    where = ("config.local.toml, not committed: it is per machine"
+             if key in config.LOCAL_KEYS else "config.toml and committed")
+    print(f"{key} = {value or '(default)'} (saved to {where})"
+          + ("\n      FLO_DATA is set in this shell and wins; unset it or open a new shell"
              if key == "data" and os.environ.get("FLO_DATA") else ""))
 
 

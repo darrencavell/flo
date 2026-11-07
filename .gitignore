@@ -1,4 +1,5 @@
 .flo/
+config.local.toml
 workflows/*/trees/
 workflows/*/.flo-clip
 .DS_Store
