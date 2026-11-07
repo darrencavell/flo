@@ -1,18 +1,20 @@
 """Capture: copies agent sessions (Claude, Cursor, Codex) into the workflow they belong to, then
-summarises and files them. Three passes, cheapest first:
+summarises and files them. Four passes, cheapest first:
 
   flo sync              the chat that just ended (the Claude and Cursor Stop hooks). No model calls.
   flo sync --daily      the launchd run, once a day: copy anything missed, Haiku-summarise the chats
-                        of the last few days, and have the brain file the inbox.
+                        of the last few days, have the brain file the inbox, and refresh the
+                        "where this stands" block of the chats that moved.
   flo sync --backfill   onboarding: copy every chat on the machine and have the brain file the
                         history, from titles only. Never summarises history.
 
-A session lives at `workflows/<name>/sessions/`. A rule files it (cwd, branch, ticket mentioned);
-one no rule can file waits in `workflows/_inbox/` until the brain files it into an existing
-workflow or a new one it names.
+One chat, one folder: a session lives at `workflows/<slug>-<YYYYMMDD>/sessions/`. A rule files it
+(cwd, branch, ticket mentioned) and names the folder from the session's own title; one no rule can
+file waits in `workflows/_inbox/` until the brain files it under a name it picks. Folders group by
+thread, not by nesting, and `workflows/_threads/<thread>.md` is regenerated from them on every sync.
 
-Parallel safe: a session only ever writes its own transcript file, and every shared write (a
-ticket's context.md, the sync state) plus the commit happens under the repo lock.
+Parallel safe: a session only ever writes its own transcript file, and every shared write (a chat's
+context.md, a thread index, the sync state) plus the commit happens under the repo lock.
 """
 import collections
 import datetime as dt
@@ -32,12 +34,17 @@ SUMMARY_MAX_AGE = 3 * 24 * 3600    # older history is never summarised; resuming
 MAX_TRIES = 3                      # model calls per session and job, until its transcript changes
 SUMMARY_INPUT_CHARS = 150_000      # the rendered transcript is cut from the middle past this
 SUMMARY_PENDING = "_Not summarised yet._"
-INBOX = "_inbox"                   # not a valid workflow name, so it never collides with one
+INBOX = record.INBOX               # not a valid chat name, so it never collides with one
 FILINGS_PER_CALL = 40
-TITLE_WORDS = 5
+TITLE_WORDS = 5                    # words in a session heading; folder names use record.NAME_WORDS
+DIGEST_CHATS = 50                  # recent chats offered to the brain, instead of all of them
+RESTATE_PER_RUN = 6                # state-of-play calls per daily pass, newest chats first
+RESTATE_MIN_ENTRIES = 3            # below this, a brief sends the whole chat anyway
 
 
 def state_path():
+    """Per data root: `.flo/` is gitignored, so two machines sharing one data repo would each know
+    only their own sessions, and the inbox entries that arrived over git could never be filed."""
     return record.STATE / "sync-state.json"
 
 
@@ -60,31 +67,62 @@ def local_time(timestamp):
         return dt.datetime.now().astimezone()
 
 
-def relative(path):
-    return str(path.relative_to(record.ROOT))
+def recorded(path):
+    """The path as its own data repo sees it: what goes into the state and into context.md."""
+    return record.relative_to_root(path)
+
+
+def in_data(name):
+    return record.DATA / name
 
 
 # --- routing -------------------------------------------------------------------------------
 
 def route(session):
-    """The ticket a session belongs to, or None. In order: its cwd is inside a ticket folder, its
-    git branch names a ticket, or the ticket its prompts mention most. A prompt mention is an id
-    with a known prefix, or the literal name of an existing ticket folder."""
-    from_cwd = record.ticket_from_cwd(session.cwd) if session.cwd else None
+    """(chat, thread) a session belongs to; either or both may be None.
+
+    In order: its cwd is inside a chat folder, its git branch names a ticket, or the name its
+    prompts mention most — a ticket id with a known prefix, or the literal name of an existing chat
+    or thread. A chat is one folder; a thread groups folders, so a branch or a bare ticket id names
+    a thread and the folder inside it is minted from the session's own title."""
+    from_cwd = record.chat_from_cwd(session.cwd) if session.cwd else None
     if from_cwd:
-        return from_cwd
-    from_branch = record.ticket_from_branch(session.branch)
+        return from_cwd, record.thread_of(from_cwd)
+    from_branch = record.thread_from_branch(session.branch)
     if from_branch:
-        return from_branch
+        return None, from_branch
     prefixes = record.known_prefixes()
-    folder_names = [name for name in record.ticket_names() if not record.TICKET_ID.fullmatch(name)]
+    named = [name for name in set(record.chat_names()) | set(record.thread_names())
+             if not record.TICKET_ID.fullmatch(name)]
     mentions = collections.Counter()
     for prompt in session.prompts:
         if prompt.startswith(PROMPT_MARK):
             continue
         mentions.update(record.ticket_ids_in(prompt, prefixes))
-        mentions.update(name for name in folder_names if re.search(rf"\b{re.escape(name)}\b", prompt))
-    return mentions.most_common(1)[0][0] if mentions else None
+        mentions.update(name for name in named if re.search(rf"\b{re.escape(name)}\b", prompt))
+    if not mentions:
+        return None, None
+    name = mentions.most_common(1)[0][0]
+    if record.chat_exists(name):
+        return name, record.thread_of(name)
+    return None, name
+
+
+def mint_chat(session, thread):
+    """A folder for a chat a rule placed but no folder names yet: `<title>-<YYYYMMDD>`, per §2e.
+    Needs no model call, because the agent has already titled the session. The name is pinned in
+    the sync state, so a resumed chat keeps its folder; the collision check ignores a folder that
+    already holds this very session, so re-deriving the name after a lost state is idempotent."""
+    if not thread:
+        return None
+    started = local_time(session.started)
+    mine = f"{started:%Y-%m-%d}-{session.session_id[:8]}.md"
+
+    def taken(name):
+        folder = record.chat_dir(name)
+        return (folder / "context.md").exists() and not (folder / "sessions" / mine).exists()
+
+    return record.mint_name(session_title(session) or thread, started, taken)
 
 
 def home_of(entry):
@@ -102,9 +140,22 @@ def fence(text, info=""):
     return f"{ticks}{info}\n{text}\n{ticks}"
 
 
+NEEDS_QUOTE = re.compile(r"^$|^[-?:,\[\]{}#&*!|>'\"%@`]|: |:$| #")
+
+
+def yaml_value(value):
+    """A frontmatter scalar a YAML parser accepts. A bare `-` opens a block sequence, so `branch: -`
+    makes the whole file invalid and GitHub's preview fails on line 4; anything that could start a
+    structure is quoted instead."""
+    text = "" if value is None else str(value)
+    if NEEDS_QUOTE.search(text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return text
+
+
 def session_file(session, home):
     started = local_time(session.started)
-    return record.ticket_dir(home) / "sessions" / f"{started:%Y-%m-%d}-{session.session_id[:8]}.md"
+    return record.chat_dir(home) / "sessions" / f"{started:%Y-%m-%d}-{session.session_id[:8]}.md"
 
 
 def session_title(session):
@@ -112,23 +163,74 @@ def session_title(session):
 
 
 def existing_summary(path):
+    """The summary already in a transcript, so a re-render never loses it. The turn index sits
+    between the summary and the transcript, so either can end the section."""
     if not path.exists():
         return SUMMARY_PENDING
-    found = re.search(r"^## Summary\n\n(.*?)\n\n## Transcript\n", path.read_text(), re.S | re.M)
+    found = re.search(r"^## Summary\n\n(.*?)\n\n(?=## |<!-- flo-toc -->)", path.read_text(),
+                      re.S | re.M)
     return found.group(1).strip() if found else SUMMARY_PENDING
 
 
-def render(session, home, summary):
+TOC_START = "<!-- flo-toc -->"
+TOC_END = "<!-- /flo-toc -->"
+TOC_LEAD = 7                       # lines of the block before the rows, and 2 after: see toc_block
+TURN_HEADING = re.compile(r"^### (.+?) · (\d{4}-\d{2}-\d{2} \d{2}:\d{2})[ \t]*$")
+
+
+def turn_ranges(lines):
+    """(label, first line, last line) per turn, 1-based and inclusive. A turn runs up to the next
+    one, so its tool calls, results and thinking all sit inside its range. Only real turn headings
+    count: an agent's own `### Decisions` is prose, and the timestamp is what tells them apart."""
+    marks = [(i, found.group(1), found.group(2))
+             for i, line in enumerate(lines) if (found := TURN_HEADING.match(line))]
+    return [(f"{role} · {stamp}", at + 1, marks[index + 1][0] if index + 1 < len(marks) else len(lines))
+            for index, (at, role, stamp) in enumerate(marks)]
+
+
+def toc_block(ranges, offset):
+    """The `## Turns` table, with every line number shifted by the block's own length."""
+    rows = [f"| {start + offset}–{end + offset} | {label} |" for label, start, end in ranges]
+    return [TOC_START, "## Turns", "",
+            "_Line ranges in this file. Read one turn with `sed -n '<first>,<last>p' <this file>`,"
+            " rather than reading the transcript._", "",
+            "| lines | turn |", "| --- | --- |", *rows, TOC_END, ""]
+
+
+def strip_toc(lines):
+    """Drops an existing block, so re-rendering or backfilling twice is a no-op."""
+    if TOC_START not in lines or TOC_END not in lines:
+        return lines
+    start, end = lines.index(TOC_START), lines.index(TOC_END)
+    tail = lines[end + 1:]
+    return lines[:start] + (tail[1:] if tail and not tail[0].strip() else tail)
+
+
+def with_toc(lines):
+    """Inserts the turn index above `## Transcript`. One implementation, shared by render() and the
+    migration that backfills the transcripts already recorded: a 764 KB session is 12,000 lines, and
+    an agent should read one 200-line turn out of it, not 190k tokens."""
+    lines = strip_toc(list(lines))
+    ranges = turn_ranges(lines)
+    if not ranges or "## Transcript" not in lines:
+        return lines
+    at = lines.index("## Transcript")
+    block = toc_block(ranges, TOC_LEAD + len(ranges) + 2)
+    return lines[:at] + block + lines[at:]
+
+
+def render(session, home, summary, thread=None):
     lines = [
         "---",
-        f"agent: {session.agent}",
-        f"session: {session.session_id}",
-        f"cwd: {session.cwd}",
-        f"branch: {session.branch or '-'}",
-        f"ticket: {home if home and home != INBOX else '-'}",
-        f"started: {local_time(session.started).isoformat(timespec='seconds')}",
-        f"ended: {local_time(session.ended).isoformat(timespec='seconds')}",
-        f"source: {session.source}",
+        f"agent: {yaml_value(session.agent)}",
+        f"session: {yaml_value(session.session_id)}",
+        f"cwd: {yaml_value(session.cwd)}",
+        f"branch: {yaml_value(session.branch or '-')}",
+        f"chat: {yaml_value(home if home and home != INBOX else '-')}",
+        f"thread: {yaml_value(thread or '-')}",
+        f"started: {yaml_value(local_time(session.started).isoformat(timespec='seconds'))}",
+        f"ended: {yaml_value(local_time(session.ended).isoformat(timespec='seconds'))}",
+        f"source: {yaml_value(session.source)}",
         "---",
         "",
         f"# {session_title(session)}",
@@ -157,7 +259,9 @@ def render(session, home, summary):
             lines += [f"**call** `{name}`", "", fence(arguments, "json"), ""]
         else:
             lines += [f"**{turn.role}**", "", fence(text or "(no output)"), ""]
-    return "\n".join(lines).rstrip() + "\n"
+    # One list entry can hold many lines (a quoted prompt, a fence), so the file's real lines are
+    # what the index must count: join first, then number.
+    return "\n".join(with_toc("\n".join(lines).rstrip().split("\n"))) + "\n"
 
 
 # --- writing ----------------------------------------------------------------------------------
@@ -168,16 +272,16 @@ def session_heading(session, title=None):
 
 
 def session_body(session, path, summary):
-    pointer = f"{session.agent} session, {len(session.prompts)} prompts: `{relative(path)}`"
+    pointer = f"{session.agent} session, {len(session.prompts)} prompts: `{recorded(path)}`"
     if summary == SUMMARY_PENDING:
         return pointer
     return f"{summary.split(chr(10) + chr(10))[0]}\n\n{pointer}"
 
 
-def add_session_entry(ticket, session, path, summary, title=None):
+def add_session_entry(chat, session, path, summary, title=None, thread=None):
     if not title and summary != SUMMARY_PENDING:
         title = record.headline(summary)
-    folder, _ = record.ensure_ticket(ticket)
+    folder, _ = record.ensure_chat(chat, thread=thread)
     context = folder / "context.md"
     date, _ = record.now_parts(local_time(session.started))
     context.write_text(record.add_entry(context.read_text(), date, session_heading(session, title),
@@ -190,6 +294,61 @@ def is_flo_run(session):
     return bool(prompts) and prompts[0].startswith(PROMPT_MARK)
 
 
+# --- reading a transcript flo already wrote ----------------------------------------------------
+# Claude Code prunes its own transcripts: 389 of 417 recorded sessions no longer have a source on
+# this machine, and none of the ones recorded on the other machine ever will. Filing or re-homing
+# one must therefore work from the copy flo already holds, which is the only copy left.
+
+FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
+
+
+class Recorded:
+    """A session read back out of its own transcript. Everything needed to file it, except the
+    turns: those stay in the file, because nothing can rebuild them."""
+    turns = None
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+def front_matter(text):
+    found = FRONT_MATTER.match(text)
+    return {key: value.strip().strip('"')
+            for key, value in re.findall(r"^(\w+): (.*)$", found.group(1), re.M)} if found else {}
+
+
+def recorded_session(path):
+    """The session a rendered transcript describes, or None when it is not one."""
+    if not path.is_file():
+        return None
+    text = path.read_text()
+    front = front_matter(text)
+    if not front.get("session"):
+        return None
+    heading = re.search(r"^# (.*)$", text, re.M)
+    prompts = re.findall(r"^### you · ", text, re.M) or ["?"]
+    plain = {key: (None if front.get(key) in (None, "-") else front[key])
+             for key in ("cwd", "branch")}
+    return Recorded(agent=front.get("agent") or "claude", session_id=front["session"],
+                    started=front.get("started", ""), ended=front.get("ended", ""),
+                    source=front.get("source") or str(path), prompts=prompts,
+                    title=heading.group(1) if heading else None, **plain)
+
+
+def retarget(text, chat, thread):
+    """Repoints a transcript at another chat without re-rendering it. `ticket:` was this key's name
+    before chats and threads were separate things."""
+    text = re.sub(r"^ticket: ", "chat: ", text, count=1, flags=re.M)
+    for key, value in (("chat", chat if chat and chat != INBOX else "-"), ("thread", thread or "-")):
+        line = f"{key}: {yaml_value(value)}"
+        if re.search(rf"^{key}: ", text, re.M):
+            text = re.sub(rf"^{key}: .*$", lambda _: line, text, count=1, flags=re.M)
+        else:
+            text = re.sub(r"^session: .*$", lambda found: f"{found.group(0)}\n{line}", text,
+                          count=1, flags=re.M)
+    return text
+
+
 def migrate(state):
     """Moves sessions recorded under the old layout (`sessions/<agent>/`, unfiled ones listed in
     `journal/`) into their workflow's sessions/ folder, or the inbox, and repoints the entries that
@@ -199,17 +358,17 @@ def migrate(state):
         old_name = entry.get("file", "")
         if not old_name.startswith("sessions/"):
             continue
-        old = record.ROOT / old_name
-        new = record.ticket_dir((entry.get("tickets") or [INBOX])[0]) / "sessions" / old.name
+        old = in_data(old_name)
+        new = record.chat_dir((entry.get("tickets") or [INBOX])[0]) / "sessions" / old.name
         if old.exists():
             new.parent.mkdir(parents=True, exist_ok=True)
             old.rename(new)
             removed.append(old)
         changed.add(new)
-        entry["file"] = relative(new)
+        entry["file"] = recorded(new)
         entry.pop("journaled", None)
-        for ticket in entry.get("tickets", []):
-            context = record.ticket_dir(ticket) / "context.md"
+        for chat in entry.get("tickets", []):
+            context = record.chat_dir(chat) / "context.md"
             if context.exists() and old_name in context.read_text():
                 context.write_text(context.read_text().replace(old_name, entry["file"]))
                 changed.add(context)
@@ -218,6 +377,32 @@ def migrate(state):
             removed += [path for path in folder.rglob("*") if path.is_file()]
             shutil.rmtree(folder)
     return sorted(changed), removed
+
+
+def adopt(state):
+    """Registers inbox transcripts the local state does not know, returning them.
+
+    `.flo/` is machine-local, so a transcript that arrived over git — or was moved into the inbox by
+    hand — is invisible to the brain until it has a state entry, and can never be filed on this
+    machine. That was the orphaned-inbox bug: 11 sessions waiting, 4 of them known. Fixed here, at
+    the point where it bites, rather than per machine.
+
+    An adopted session has no source to re-read, so its key is synthetic and its own transcript
+    counts as settled: nothing could summarise it now anyway."""
+    known = {entry.get("file") for entry in state.values()}
+    found = []
+    for path in sorted((record.chat_dir(INBOX) / "sessions").glob("*.md")):
+        if recorded(path) in known:
+            continue
+        session = recorded_session(path)
+        if not session:
+            continue
+        stat = path.stat()
+        state[f"recorded/{session.session_id}.md"] = {
+            "file": recorded(path), "size": stat.st_size, "mtime": stat.st_mtime,
+            "summarised_mtime": stat.st_mtime, "title": session_title(session)}
+        found.append(path)
+    return found
 
 
 def hook_transcripts(payload):
@@ -244,12 +429,13 @@ def sources(only=None):
 
 
 def sync(quiet=False, only=None):
-    """Copies new or grown sessions into the repo and commits them: every transcript, or just
+    """Copies new or grown sessions into the data repo and commits them: every transcript, or just
     `only`. Makes no model calls. Returns the number synced."""
     with record.locked():
         state = load_state()
         changed_paths, removed_paths = migrate(state)
-        synced = 0
+        changed_paths += [path for path in [record.ensure_data_root()] if path]
+        threads, synced = set(), 0
         for reader, source in sources(only):
             stat = source.stat()
             key = str(source)
@@ -262,30 +448,42 @@ def sync(quiet=False, only=None):
             state[key] = entry
             if not session or not session.prompts or is_flo_run(session):
                 continue
-            ticket = route(session)
+            chat, thread = route(session)
             home = home_of(entry)
             if home in (None, INBOX):
-                home = ticket or INBOX       # a rule takes a session out of the inbox
-            old = record.ROOT / entry["file"] if "file" in entry else None
+                # a rule takes a session out of the inbox, minting its folder if none names it yet
+                home = chat or mint_chat(session, thread) or INBOX
+            if home != INBOX:
+                thread = thread or record.thread_of(home)
+            old = in_data(entry["file"]) if "file" in entry else None
             path = session_file(session, home)
             summary = existing_summary(old if old and old.exists() else path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render(session, home, summary))
+            path.write_text(render(session, home, summary, thread))
             if old and old != path and old.exists():
                 old.unlink()
                 removed_paths.append(old)
-            entry["file"] = relative(path)
+            entry["file"] = recorded(path)
             changed_paths.append(path)
-            tickets = set(entry.get("tickets", []))
-            if ticket and ticket not in tickets:
-                changed_paths.append(add_session_entry(ticket, session, path, summary, entry.get("title")))
-                entry["tickets"] = sorted(tickets | {ticket})
+            chats = set(entry.get("tickets", []))
+            if home != INBOX:
+                if home not in chats:
+                    changed_paths.append(
+                        add_session_entry(home, session, path, summary, entry.get("title"), thread))
+                    entry["tickets"] = sorted(chats | {home})
+                threads.add(thread)
             synced += 1
+        adopted = adopt(state) if only is None else []
+        refreshed, gone = record.refresh_threads(threads)
         save_state(state)
-        if changed_paths or removed_paths:
-            record.commit(changed_paths, f"flo sync: {synced} session(s)", removed=removed_paths)
-    if synced and not quiet:
-        print(f"flo sync: {synced} session(s) recorded")
+        if changed_paths or removed_paths or refreshed:
+            record.commit([*changed_paths, *refreshed], f"flo sync: {synced} session(s)",
+                          removed=[*removed_paths, *gone])
+    if not quiet:
+        if synced:
+            print(f"flo sync: {synced} session(s) recorded")
+        if adopted:
+            print(f"flo sync: {len(adopted)} inbox session(s) adopted from the repo")
     return synced
 
 
@@ -359,7 +557,7 @@ def summarise(quiet=False):
                  key=lambda item: item[1]["mtime"], reverse=True)
     done = 0
     for key, entry in due:
-        path = record.ROOT / entry["file"]
+        path = in_data(entry["file"])
         if not path.exists():
             continue
         count_try(key, "summary_tries")
@@ -374,57 +572,146 @@ def summarise(quiet=False):
         with record.locked():
             current = load_state()
             entry = current.setdefault(key, entry)
-            path = record.ROOT / entry["file"]          # the brain may have moved it meanwhile
+            path = in_data(entry["file"])              # the brain may have moved it meanwhile
+            home = home_of(entry)
+            thread = record.thread_of(home) if home and home != INBOX else None
             changed = [path]
-            path.write_text(render(session, home_of(entry), summary))
-            for ticket in entry.get("tickets", []):
-                context = record.ticket_dir(ticket) / "context.md"
-                updated = record.replace_entry(context.read_text(), relative(path),
+            path.write_text(render(session, home, summary, thread))
+            for chat in entry.get("tickets", []):
+                context = record.chat_dir(chat) / "context.md"
+                updated = record.replace_entry(context.read_text(), recorded(path),
                                                session_heading(session, title),
                                                session_body(session, path, summary))
                 if updated:
                     context.write_text(updated)
                     changed.append(context)
+            refreshed, gone = record.refresh_threads([thread])
             entry["summarised_mtime"], entry["title"] = entry["mtime"], title
             save_state(current)
-            record.commit(changed, f"flo sync: summary for {path.name}")
+            record.commit([*changed, *refreshed], f"flo sync: summary for {path.name}", removed=gone)
         done += 1
     if done and not quiet:
         print(f"flo sync: {done} summary(ies) written")
     return done
 
 
+# --- the rolling state of play ------------------------------------------------------------------
+
+STATE_PROMPT = """{mark}
+Write the "where this stands" block for one piece of work: what an agent picking it up cold needs
+before reading anything else.
+
+Output markdown only, no heading, under 120 words: 2 to 5 short bullets covering where the work
+stands now, what was decided, and what is open or next. Say the state, not the history — the record
+below is already the history. If the work is finished, say so and why.
+
+The record of `{name}`, newest first:
+{context}"""
+
+
+def restate_due(limit=RESTATE_PER_RUN):
+    """Chats whose block is missing or older than their newest entry, newest first. Scoped to chats
+    touched inside SUMMARY_MAX_AGE and capped per run: the archive is hundreds of folders, and this
+    is a model call each. A chat under RESTATE_MIN_ENTRIES entries is skipped, because a brief sends
+    the whole of it anyway."""
+    now, due = time.time(), []
+    for name in record.chat_names():
+        path = record.chat_dir(name) / "context.md"
+        if record.owning_root(path) != record.DATA:
+            continue                                  # never rewrite a data repo this machine reads
+        moved = path.stat().st_mtime
+        if now - moved > SUMMARY_MAX_AGE:
+            continue
+        text = path.read_text()
+        count = record.entry_count(text)
+        if count >= RESTATE_MIN_ENTRIES and count != record.state_of_play(text)[1]:
+            due.append((moved, name))
+    return [name for _, name in sorted(due, reverse=True)[:limit]]
+
+
+def restate(quiet=False):
+    """Refreshes the `## Where this stands` block of the chats that moved. Only `--daily` calls it.
+    The call runs outside the lock, like a summary."""
+    done = 0
+    for name in restate_due():
+        path = record.chat_dir(name) / "context.md"
+        index, newest = record.history(path.read_text(), keep=6, budget=20_000)
+        answer = call_model(
+            STATE_PROMPT.format(mark=PROMPT_MARK, name=name, context=f"{index}\n\n---\n{newest}"),
+            config.get("brain_model"))
+        if not answer:
+            break
+        with record.locked():
+            path.write_text(record.set_state_of_play(path.read_text(), answer))
+            refreshed, gone = record.refresh_threads([record.thread_of(name)])
+            record.commit([path, *refreshed], f"flo sync: state of play for {name}", removed=gone)
+        done += 1
+    if done and not quiet:
+        print(f"flo sync: {done} state-of-play block(s) refreshed")
+    return done
+
+
 # --- filing the inbox -----------------------------------------------------------------------------
 
 FILING_PROMPT = """{mark}
-You file coding-agent chats into workflows: one folder per piece of work. Each chat below needs one.
+You file coding-agent chats. One chat gets one folder — never two chats in one folder — and folders
+that belong to the same piece of work are grouped by naming the same thread.
 
-Put a chat into an existing workflow when it is the same piece of work. Otherwise name a new one:
-lowercase kebab-case, at most {words} words, naming the work rather than the tool (for example
-`login-redirect-401` or `billing-portal-css-loading`). Give chats about the same new work the same
-new name.
+For each chat below, answer with one line:
+  `<id> +<name>`            mint a new folder called <name> (flo adds a date suffix)
+  `<id> <workflow>`         put it in that existing folder, only when it is literally the same chat
+  `<id> +<name> @<thread>`  and group it under that thread
+  `<id> <workflow> @<thread>`
 
-Existing workflows, each with its newest entries:
+Rules:
+- `<name>` is lowercase kebab-case, at most {words} words, naming the work rather than the tool
+  (for example `login-redirect-401` or `billing-portal-css-loading`).
+- Never file a chat into a general-purpose, miscellaneous or catch-all folder, and never mint one.
+  A one-off question is not "misc": give it its own specific name for what it actually asked.
+- `<thread>` is a ticket id (`PROJ-2039`) or a kebab-case slug for work that keeps coming back
+  (`security-audit-findings`). Two chats about the same work get the same `@thread`, each with its
+  own `+<name>`. Leave `@` off when the chat stands alone.
+- Prefer `+` — a new folder is cheap and a wrong merge is not. Use a bare `<workflow>` only to join
+  a folder already listed below.
+
 {workflows}
 
 Chats (id · started · cwd · title · summary):
 {chats}
 
-Answer with exactly one line per chat and nothing else: `<id> <workflow>`."""
+Answer with exactly one line per chat and nothing else."""
 
 
 def workflow_digest(name, entries=3):
-    headings = [line[4:].strip() for line in (record.ticket_dir(name) / "context.md").read_text().splitlines()
+    headings = [line[4:].strip() for line in
+                record.read_head(record.chat_dir(name) / "context.md").splitlines()
                 if line.startswith("### ")][:entries]
     return f"- {name}: " + (" | ".join(record.headline(h, limit=80) for h in headings) or "(empty)")
 
 
+def filing_digest(limit=DIGEST_CHATS):
+    """What the brain may join: every thread, plus the most recently touched chats.
+
+    Scoped on purpose. Flattening takes the archive past two hundred folders, this digest goes into
+    every 09:00 call, and an unscoped one only gets more expensive and vaguer as the archive grows.
+    Threads stay complete, because a thread is the thing worth joining."""
+    threads = [f"- @{thread}: {len(members)} chat(s), newest {members[0]}"
+               for thread, members in sorted(record.thread_map().items()) if members]
+    chats = sorted(record.chat_names(), reverse=True,
+                   key=lambda name: (record.chat_dir(name) / "context.md").stat().st_mtime)[:limit]
+    return ("Threads, join one with @<thread>:\n" + ("\n".join(threads) or "(none yet)")
+            + f"\n\nThe {len(chats)} most recent folders, each with its newest entries:\n"
+            + ("\n".join(workflow_digest(name) for name in chats) or "(none yet)"))
+
+
 def chat_digest(key, entry):
     """One line per chat. An old chat that was never summarised goes by its own title."""
-    text = (record.ROOT / entry["file"]).read_text()
-    header = dict(re.findall(r"^(\w+): (.*)$", text.split("\n---\n", 1)[0], re.M))
+    path = in_data(entry["file"])
+    text = path.read_text()
+    header = {k: v.strip().strip('"') for k, v in
+              re.findall(r"^(\w+): (.*)$", text.split("\n---\n", 1)[0], re.M)}
     heading = re.search(r"^# (.*)$", text, re.M)
-    summary = existing_summary(record.ROOT / entry["file"]).split("\n\n")[0]
+    summary = existing_summary(path).split("\n\n")[0]
     summary = "" if summary == SUMMARY_PENDING else f" · {record.headline(summary, limit=200)}"
     title = entry.get("title") or (heading.group(1) if heading else "untitled")
     return (f"- {key_id(key)} · {header.get('started', '?')[:10]} · {header.get('cwd', '?')} · "
@@ -435,22 +722,33 @@ def key_id(key):
     return Path(key).stem[:8]
 
 
+FILING_LINE = re.compile(r"\s*`?(\S{8})`?\s+`?(\+?[^`\s@]+)`?(?:\s+@\s*`?([^`\s]+)`?)?\s*")
+
+
 def parse_filing(answer, ids):
-    """{id: workflow} from the brain's answer. A line naming an unknown chat, a malformed name, or a
-    new name longer than TITLE_WORDS is dropped, and that chat stays in the inbox for the next run."""
-    existing = set(record.ticket_names())
+    """{id: (name, mint it, thread)} from the brain's answer.
+
+    A line naming an unknown chat, a malformed name, a new name over NAME_WORDS words, or a bare
+    name that is not an existing folder is dropped, and that chat waits for the next run. The `+`
+    is what separates deliberate reuse from a name that is merely too generic — which a date suffix
+    cannot, because that is a judgement error rather than a collision."""
+    existing = set(record.chat_names())
     placements = {}
     for line in answer.splitlines():
-        found = re.fullmatch(r"\s*`?(\S{8})\s+`?([^`\s]+)`?\s*", line)
+        found = FILING_LINE.fullmatch(line)
         if not found or found.group(1) not in ids:
             continue
-        name = found.group(2)
-        if name not in existing:
-            name = name.lower()
-            if len(name.split("-")) > TITLE_WORDS:
+        name, thread = found.group(2), found.group(3)
+        mint = name.startswith("+")
+        name = name[1:].lower() if mint else name
+        if mint:
+            if len(name.split("-")) > record.NAME_WORDS:
                 continue
-        if record.NAME.fullmatch(name):
-            placements[found.group(1)] = name
+        elif name not in existing:
+            continue
+        if not record.NAME.fullmatch(name) or (thread and not record.NAME.fullmatch(thread)):
+            continue
+        placements[found.group(1)] = (name, mint, thread)
     return placements
 
 
@@ -460,7 +758,7 @@ def inbox_waiting():
         state = load_state()
     now = time.time()
     return sorted((key, entry) for key, entry in state.items()
-                  if home_of(entry) == INBOX and (record.ROOT / entry["file"]).exists()
+                  if home_of(entry) == INBOX and in_data(entry["file"]).exists()
                   and (entry.get("summarised_mtime") == entry["mtime"]
                        or now - entry["mtime"] >= SUMMARY_MAX_AGE)
                   and entry.get("filing_tries", 0) < MAX_TRIES)
@@ -468,8 +766,8 @@ def inbox_waiting():
 
 def file_inbox(quiet=False):
     """Files every waiting inbox session through the brain model, FILINGS_PER_CALL per call. Only
-    `flo sync --daily` and `--backfill` call it. Like a summary, the call runs outside the lock. Returns
-    the number filed."""
+    `flo sync --daily` and `--backfill` call it. Like a summary, the call runs outside the lock.
+    Returns the number filed."""
     waiting = inbox_waiting()
     filed = 0
     for start in range(0, len(waiting), FILINGS_PER_CALL):
@@ -477,8 +775,7 @@ def file_inbox(quiet=False):
         for key in batch:
             count_try(key, "filing_tries")
         prompt = FILING_PROMPT.format(
-            mark=PROMPT_MARK, words=TITLE_WORDS,
-            workflows="\n".join(workflow_digest(name) for name in record.ticket_names()) or "(none yet)",
+            mark=PROMPT_MARK, words=record.NAME_WORDS, workflows=filing_digest(),
             chats="\n".join(chat_digest(key, entry) for key, entry in batch.items()))
         answer = call_model(prompt, config.get("brain_model"))
         if not answer:
@@ -486,30 +783,42 @@ def file_inbox(quiet=False):
         placements = parse_filing(answer, {key_id(key) for key in batch})
         with record.locked():
             current = load_state()
-            changed, removed, moved = [], [], 0
+            changed, removed, threads, moved = [], [], set(), 0
             for key in batch:
-                name, entry = placements.get(key_id(key)), current.get(key, {})
-                old = record.ROOT / entry.get("file", "")
-                if not name or home_of(entry) != INBOX or not old.is_file():
+                placed, entry = placements.get(key_id(key)), current.get(key, {})
+                old = in_data(entry.get("file", ""))
+                if not placed or home_of(entry) != INBOX or not old.is_file():
                     continue
                 reader = agents.owner_of(key)
                 session = reader.read_session(Path(key)) if reader else None
+                live = session is not None
+                session = session or recorded_session(old)
                 if not session:
                     continue
+                name, mint, thread = placed
+                if mint:
+                    name = record.mint_name(name, local_time(session.started))
                 new = session_file(session, name)
                 summary = existing_summary(old)
-                record.ensure_ticket(name)
+                record.ensure_chat(name, thread=thread)
                 new.parent.mkdir(parents=True, exist_ok=True)
-                new.write_text(render(session, name, summary))
-                old.unlink()
-                removed.append(old)
-                entry["file"] = relative(new)
-                changed += [new, add_session_entry(name, session, new, summary, entry.get("title"))]
+                # With no source left, the transcript flo holds is the only copy: repoint it.
+                new.write_text(render(session, name, summary, thread) if live
+                               else retarget(old.read_text(), name, thread))
+                if new != old:
+                    old.unlink()
+                    removed.append(old)
+                entry["file"] = recorded(new)
+                changed += [new, add_session_entry(name, session, new, summary,
+                                                   entry.get("title"), thread)]
                 entry["tickets"] = sorted(set(entry.get("tickets", [])) | {name})
+                threads.add(thread)
                 moved += 1
+            refreshed, gone = record.refresh_threads(threads)
             save_state(current)
             if moved:
-                record.commit(changed, f"flo sync: filed {moved} inbox session(s)", removed=removed)
+                record.commit([*changed, *refreshed], f"flo sync: filed {moved} inbox session(s)",
+                              removed=[*removed, *gone])
         filed += moved
     if filed and not quiet:
         print(f"flo sync: {filed} inbox session(s) filed")

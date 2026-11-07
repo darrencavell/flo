@@ -160,21 +160,23 @@ launchctl bootout "gui/$(id -u)/com.flo.sync" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "ok    LaunchAgent com.flo.sync (flo sync --daily at 09:00, log in .flo/launchd.log)"
 
-# --- first sync and the repo registry ---------------------------------------------------------------
+# --- data roots and the first sync -------------------------------------------------------------
+# Code and data are separate repos: this clone is the code, and workflows/ live wherever the `data`
+# key in config.toml (or FLO_DATA) points. Unset, flo keeps everything in this one repo.
+echo
+echo "Data roots (workflows/ live here; the first one is written to):"
+"$FLO" config | sed -n 's/^data = /  /p'
+missing=0
+"$FLO" config | sed -n 's/^data = \(.*\)   (.*/\1/p' | tr ':' '\n' | while read -r root; do
+  [ -z "$root" ] && continue
+  [ -d "$root" ] || { echo "  MISSING $root"; missing=1; }
+done
+[ "$missing" -eq 0 ] || echo "  fix with: flo config data <path>[:<path>]"
+
 # Records every chat already here, without model calls. Filing them is `flo sync --backfill`, which
 # says what it would cost and asks first.
+echo
 "$FLO" sync
 echo "next  run 'flo sync --backfill' once to file the chats already on this machine"
-echo
-echo "Registered repositories:"
-shopt -s nullglob
-found=0
-for entry in "$REPO"/repos/*.md; do
-  found=1
-  slug="$(basename "$entry" .md)"
-  path="$(grep -m1 'main checkout' "$entry" | sed 's/.*`\(.*\)`.*/\1/')"
-  [ -d "${path/#\~/$HOME}" ] && echo "  ok      $slug -> $path" || echo "  MISSING $slug -> $path"
-done
-[ "$found" -eq 0 ] && echo "  (none yet)"
 echo
 echo "Done. Restart Claude Code and Cursor so they pick up the hooks. Then just work: 'flo help' any time."

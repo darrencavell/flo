@@ -1,11 +1,11 @@
 # flo
 
-Every agent chat in one repository, and one command for working a ticket.
+Every agent chat recorded, and one command for working a piece of work.
 
 You keep working the way you do: open Claude Code, Cursor or Codex anywhere, talk to it. flo copies
-every session into
-the workflow it was about (`workflows/<name>/sessions/`), summarises it once it is finished, files
-the ones no rule could place into an existing or new workflow, and hands the next agent a short brief when that ticket comes up again.
+every session into its own folder, summarises it once it is finished, names the ones no rule could
+place, groups the folders about one piece of work into a **thread**, and hands the next agent a
+short brief when that work comes up again.
 
 - **Why it is built this way:** [DESIGN.md](DESIGN.md)
 - **Every command, with examples:** `flo help`
@@ -24,25 +24,48 @@ LaunchAgent that runs `flo sync --daily` at 09:00, and records the chats already
 Then run `flo sync --backfill` once: it files those chats, after saying how many model calls that is.
 Restart Claude Code and Cursor afterwards; rerun it after installing a new agent.
 
+### Where the chats are kept
+
+Code and data are separate repositories, so one code clone can serve a work data repo on the office
+machine and a personal one at home:
+
+```bash
+git clone git@github.com:you/flo-personal.git ~/Documents/flo-personal
+flo config data ~/Documents/flo-personal
+```
+
+Several roots are allowed, separated by `:` — reads span all of them, writes go to the first. That
+is how a machine can search the other machine's archive without ever writing to it. `FLO_DATA`
+overrides the setting for one shell. Unset, flo keeps everything in the code repo, its original
+single-repo shape.
+
+Each data root keeps its own `.flo/sync-state.json`, so two machines sharing one data repo never
+clobber each other's idea of which chats are filed.
+
 ## Commands
 
 | | |
 |---|---|
 | `flo [-a <agent>] [-m <model>] [<NAME>] ["<anything>"]` | answer read-only; if changes are needed, plan, ask y/N, then change |
-| `flo new <NAME> ["<brief>"]` | start a ticket folder and cd into it (optional) |
-| `flo brief [<NAME>]` | the ticket's index and newest entries, about 1.5k tokens |
-| `flo config [<key> <value>]` | show or change settings: `agent` (claude or cursor), `model`, `summary_model`, `brain_model` |
-| `flo sync [--daily \| --backfill]` | record the chat that just ended (hooks); `--daily`: summarise and file (launchd); `--backfill`: onboarding |
-| `flo clip` | clipboard image into the ticket's `assets/`, prints a reference |
+| `flo new <NAME> ["<brief>"]` | start a chat folder and cd into it (optional) |
+| `flo brief [<NAME>]` | a chat's index, or a thread's list of chats, about 1.5k tokens |
+| `flo thread <CHAT> [<THREAD> \| -]` | show, set or clear the thread a chat belongs to |
+| `flo related <CHAT> <OTHER>...` | cross-reference chats, both ways |
+| `flo config [<key> <value>]` | settings: `agent` (claude or cursor), `model`, `summary_model`, `brain_model`, `data` |
+| `flo sync [--daily \| --backfill]` | record the chat that just ended (hooks); `--daily`: summarise, file and restate (launchd); `--backfill`: onboarding |
+| `flo clip` | clipboard image into the chat's `assets/`, prints a reference |
 
-`<NAME>` is a ticket id or any name you pick (`billing-portal-migration-create-invoice-pdf-export`);
-a new one creates its folder. It comes from the first argument, else the ticket folder you are in,
-else the git branch. Change the model for good with `flo config model opus`, for one shell with
+`<NAME>` is either a **chat** (one folder, `billing-portal-css-20261108`) or a **thread** that groups
+chats (a ticket id such as `PROJ-2041`, or a slug such as `security-audit-findings`). It comes
+from the first argument, else the chat folder you are in, else the git branch; a thread resolves to
+its newest chat. Change the model for good with `flo config model opus`, for one shell with
 `FLO_MODEL=opus`, or for one run with `flo -m opus …`. Run through Cursor instead with
 `flo config agent cursor`, or `flo -a cursor …` for one run.
 Leave the text off and `$EDITOR` opens. A screenshot you just copied is attached.
 
 ## Layout
+
+The code repo:
 
 ```
 bin/flo                         launcher
@@ -52,19 +75,28 @@ flo/agents/                     one module per agent: claude, cursor, codex
 tests/                          python3 -m unittest discover -s tests
 BRAIN.md                        what every agent is told about flo
 config.toml                     settings shared by every machine (created by flo config)
-repos/<slug>.md                 repo registry: checkout path, checks, conventions
-workflows/<name>/
-    context.md                  the record: every exchange and session, newest first
-    sessions/<date>-<sid8>.md   one file per chat: summary, then the full transcript
+```
+
+A data repo:
+
+```
+workflows/<slug>-<YYYYMMDD>/
+    context.md                  the record: the thread and related links, the rolling
+                                "where this stands" block, then every exchange, newest first
+    sessions/<date>-<sid8>.md   one file per chat: frontmatter, summary, a table of every turn's
+                                line range, then the full transcript
     logs/<ts>.md                one per change: plan, execution, outcome
     logs/<ts>.trace.log         the full stream of a flo run
-workflows/_inbox/sessions/      chats no rule could file, until the brain model files them
     assets/                     pasted screenshots
     trees/                      worktrees, gitignored
+workflows/_threads/<thread>.md  derived index of a thread's chats, rewritten on every sync
+workflows/_inbox/sessions/      chats no rule could file, until the brain model names them
 .flo/                           machine-local state and locks, gitignored
 ```
 
 ## Rules that matter
 
-- **Private remote only.** Sessions are stored raw: credentials and customer data included.
+- **Private remotes only.** Sessions are stored raw: credentials and customer data included.
+- **`workflows/_threads/` is derived.** Every sync rewrites it, so it cannot drift — and so edits
+  there are lost. Use `flo thread`.
 - Commits are local. Push when you choose to.

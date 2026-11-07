@@ -1,19 +1,31 @@
 # flo: shared memory across agents
 
-`~/Documents/flo` records every agent session into the workflow it belongs to
-(`workflows/<name>/sessions/`) and keeps one record per workflow (`workflows/<name>/context.md`). Sessions are copied in automatically; you never write them.
+flo records every agent session into the chat it belongs to and keeps one record per chat
+(`workflows/<chat>/context.md`). Code lives in `~/Documents/flo`; the chats themselves live in
+whichever data repo this machine is configured for — `flo config` prints the paths. Sessions are
+copied in automatically; you never write them.
 
-**When a ticket is in play** (an id such as `PROJ-1234` in the request, a branch carrying one, or
-a cwd under `~/Documents/flo/workflows/<ticket>`), run this before anything else:
+**One chat, one folder.** A folder is named `<slug>-<YYYYMMDD>`. Folders about the same piece of
+work name the same **thread** — a ticket id such as `PROJ-1234`, or a slug such as
+`security-audit-findings`.
+
+**When a piece of work is in play** (a ticket id in the request, a branch carrying one, or a cwd
+under a `workflows/<chat>` folder), run this before anything else:
 
 ```
-~/Documents/flo/bin/flo brief <ticket>
+~/Documents/flo/bin/flo brief <NAME>
 ```
 
-It prints the ticket's index and its newest entries: where things stand. That index is complete.
-Open one older entry by its line range, or one session transcript by the path its entry gives.
-Never read `context.md` or `sessions/` in full.
+`<NAME>` is a thread or a single chat; flo works out which. On a thread it prints the list of chats
+with a one-line summary each — open the one that looks relevant, then brief that. On a chat it
+prints the chat's index and either its rolling "where this stands" block or its newest entries.
 
-If the brief says there is no record yet, carry on: the first chat about a ticket creates it.
+That index is complete. Open one older entry by its line range (`sed -n 'A,Bp' context.md`), or one
+session transcript by the path its entry gives. Every transcript carries a `## Turns` table of line
+ranges at the top, so read one turn with `sed -n` rather than reading the file — they run to
+hundreds of thousands of tokens. Never read `context.md` or a transcript in full.
 
-Do not edit `context.md` by hand, and do not write into `sessions/`: flo owns it.
+If the brief says there is no record yet, carry on: the first chat about it creates one.
+
+Do not edit `context.md` by hand, and do not write into `sessions/` or `workflows/_threads/`
+(derived, overwritten on every sync): flo owns them.
