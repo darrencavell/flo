@@ -22,13 +22,14 @@ import tomllib
 
 from . import record
 
-KEYS = ("agent", "model", "summary_model", "brain_model")   # committed in config.toml
+KEYS = ("agent", "model", "summary_model")                  # committed in config.toml
 LOCAL_KEYS = ("read", "write")                              # config.local.toml, never committed
 ALL_KEYS = KEYS + LOCAL_KEYS
-ENVIRONMENT = {"agent": "FLO_AGENT", "model": "FLO_MODEL", "summary_model": "FLO_SUMMARY_MODEL",
-               "brain_model": "FLO_BRAIN_MODEL"}
+ENVIRONMENT = {"agent": "FLO_AGENT", "model": "FLO_MODEL", "summary_model": "FLO_SUMMARY_MODEL"}
 DEFAULT_AGENT = "claude"
-MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku", "brain_model": "opus"}}
+# `brain_model` used to be here (Opus): it filed the inbox 40 chats at a time and wrote the
+# state-of-play blocks. Flat folders need neither, so the summary is the only model call left.
+MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku"}}
 
 
 def path(local=False):

@@ -122,7 +122,7 @@ examples:
   flo redact --check
   flo redact --check workflows/20261109-flat-folders-a3f9c1b2/session.md""",
     "migrate": """\
-usage: flo migrate [--apply] [--root <PATH>]
+usage: flo migrate [--apply] [--yes] [--root <PATH>]
 
 Converts a data repo from the old layout — one folder per chat, many sessions inside it, grouped by
 `_threads/` and with unrouted sessions in `_inbox/` — to one folder per session.
@@ -132,8 +132,10 @@ transcript is re-rendered on the way through, so redaction and the current front
 `_threads/` and the old context.md files are removed, INDEX.md is written, and the sync state is
 repointed. One commit.
 
-Prints what it would do and changes nothing unless you pass --apply. Old folder names do not survive:
-find a session by topic with `flo brief <term>` instead.
+Prints what it would do and changes nothing unless you pass --apply, which asks before writing;
+--yes skips the question, for a run with no terminal to answer on. Old folder names do not survive:
+find a session by topic with `flo brief <term>` instead. The old paths stay in git history, so tag
+the repo first if you want a named point to come back to.
 
 examples:
   flo migrate                                     (dry run: what would change)
@@ -272,7 +274,7 @@ def cmd_migrate(args):
         if not (root / "workflows").is_dir():
             die(f"no workflows/ in {root}")
         args = args[:at] + args[at + 2:]
-    reject_unknown_flags("migrate", args, allowed=("--apply",))
+    reject_unknown_flags("migrate", args, allowed=("--apply", "--yes"))
     plan = migrate.plan(root)
     if not plan.sessions and not plan.removals:
         print(f"flo migrate: {plan.root} is already one folder per session, nothing to do")
@@ -283,7 +285,7 @@ def cmd_migrate(args):
         return
     question = (f"Rewrite {len(plan.sessions)} session(s) into {len(plan.sessions)} folder(s) and "
                 f"remove {len(plan.removals)} old file(s) in {plan.root}, as one commit? [y/N]")
-    if ask_human(question).lower() != "y":
+    if "--yes" not in args and ask_human(question).lower() != "y":
         print("flo migrate: nothing changed")
         return
     migrate.apply(plan)

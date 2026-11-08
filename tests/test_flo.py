@@ -369,8 +369,8 @@ class Toc(AgentRoots):
         self.long_session()
         sync.sync(quiet=True)
         path = self.only_session()
-        self.assertEqual(sync.existing_summary(path), sync.SUMMARY_PENDING)
-        path.write_text(path.read_text().replace(sync.SUMMARY_PENDING, "It was a header mismatch."))
+        self.assertEqual(sync.existing_summary(path), record.SUMMARY_PENDING)
+        path.write_text(path.read_text().replace(record.SUMMARY_PENDING, "It was a header mismatch."))
         self.assertEqual(sync.existing_summary(path), "It was a header mismatch.")
 
 
@@ -568,7 +568,7 @@ class Index(AgentRoots):
     def test_the_summary_reaches_the_index(self):
         self.record_sessions(("2026-10-18T03:00:00Z", "why does the POST fail?"))
         path = self.only_session()
-        path.write_text(path.read_text().replace(sync.SUMMARY_PENDING,
+        path.write_text(path.read_text().replace(record.SUMMARY_PENDING,
                                                  "It was a header mismatch."))
         record.forget()
         record.write_index()

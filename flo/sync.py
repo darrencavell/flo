@@ -33,7 +33,6 @@ IDLE_BEFORE_SUMMARY = 30 * 60      # seconds without new turns before a session 
 SUMMARY_MAX_AGE = 3 * 24 * 3600    # older history is never summarised; resuming it makes it new
 MAX_TRIES = 3                      # model calls per session and job, until its transcript changes
 SUMMARY_INPUT_CHARS = 150_000      # the rendered transcript is cut from the middle past this
-SUMMARY_PENDING = "_Not summarised yet._"
 TITLE_WORDS = 7                    # words in the title line of a session.md
 PROMPT_MARK = "[flo]"              # flo's own calls start with it, and flo never records itself
 
@@ -155,10 +154,10 @@ def existing_summary(path):
     """The summary already in a transcript, so a re-render never loses it. The turn index sits
     between the summary and the transcript, so either can end the section."""
     if not Path(path).exists():
-        return SUMMARY_PENDING
+        return record.SUMMARY_PENDING
     found = re.search(r"^## Summary\n\n(.*?)\n\n(?=## |<!-- flo-toc -->)", Path(path).read_text(),
                       re.S | re.M)
-    return found.group(1).strip() if found else SUMMARY_PENDING
+    return found.group(1).strip() if found else record.SUMMARY_PENDING
 
 
 TOC_START = "<!-- flo-toc -->"

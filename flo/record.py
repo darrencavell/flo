@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 INDEX_FILE = "INDEX.md"          # derived, at the root of each repo's workflows/
 SESSION_FILE = "session.md"      # the one file a session folder holds
+SUMMARY_PENDING = "_Not summarised yet._"
 NAME_WORDS = 5                   # words in the slug of a folder name
 HEAD_BYTES = 16 * 1024           # enough of a file to hold its frontmatter, title and summary
 BRIEF_DAYS = 14                  # how far back a brief with no search term reaches
@@ -319,6 +320,8 @@ def digest(folder):
     title = found.group(1).strip() if (found := re.search(r"^# (.*)$", text, re.M)) else folder.name
     body = re.search(r"^## Summary\n\n(.*?)(?:\n\n|\Z)", text, re.S | re.M)
     summary = first_line(body.group(1)) if body else ""
+    if summary == SUMMARY_PENDING:
+        summary = ""     # an index line says nothing by saying "not summarised yet" 53 times
     return started, headline(title, limit=90), headline(summary, fallback="", limit=160)
 
 
