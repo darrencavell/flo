@@ -1,1 +1,1 @@
-"""flo: every agent chat in one repo, and one command for working a ticket."""
+"""flo: every agent chat recorded, one session to a folder, and one command for searching them."""

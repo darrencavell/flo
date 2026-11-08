@@ -14,21 +14,22 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from flo import agents, cli, config, record, runner, sync, terminal  # noqa: E402
+from flo import agents, cli, config, migrate, record, redact, sync  # noqa: E402
 from flo.agents import claude, codex, cursor  # noqa: E402
 
 
 def make_repo(workflows=True, gitignore=True):
     """A repo in the shape flo expects: a committed .gitignore keeping .flo/ out, as both data
-    repos carry after the migration."""
+    repos carry."""
     folder = Path(tempfile.mkdtemp()).resolve()
     subprocess.run(["git", "init", "-q", str(folder)], check=True)
     subprocess.run(["git", "-C", str(folder), "config", "user.email", "test@test"], check=True)
     subprocess.run(["git", "-C", str(folder), "config", "user.name", "test"], check=True)
     if gitignore:
-        (folder / ".gitignore").write_text(".flo/\nconfig.local.toml\nworkflows/*/trees/\n")
+        (folder / ".gitignore").write_text(".flo/\nconfig.local.toml\n")
         subprocess.run(["git", "-C", str(folder), "add", ".gitignore"], check=True)
-    subprocess.run(["git", "-C", str(folder), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(folder), "commit", "-q", "--allow-empty", "-m", "init"],
+                   check=True)
     if workflows:
         (folder / "workflows").mkdir()
     return folder
@@ -38,13 +39,31 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True).stdout
 
 
-def write_entries(root, worker, count):
-    """Runs in a child process: append `count` entries to one shared context.md."""
-    record.set_root(root)
-    context = record.chat_dir("DEMO-1") / "context.md"
+def touch_sessions(root, worker, count):
+    """Runs in a child process: write `count` session folders and commit each."""
+    record.set_root(root, [root])
     for i in range(count):
-        record.write_entry(context, f"10:00 AM · ask · worker {worker} entry {i}", "body",
-                           f"worker {worker} entry {i}")
+        name = f"20261108-worker-{worker}-{i}-{worker}{i:07d}"
+        folder, _ = record.ensure_session_dir(name)
+        (folder / record.SESSION_FILE).write_text(
+            f"---\nsession: w{worker}-{i}\nstarted: 2026-11-08T10:00:00+07:00\n---\n\n"
+            f"# worker {worker} entry {i}\n\n## Summary\n\nbody\n\n## Transcript\n\n")
+        with record.locked():
+            index = record.write_index(root)
+            record.commit([folder / record.SESSION_FILE, *([index] if index else [])],
+                          f"worker {worker} entry {i}")
+
+
+def transcript_line(kind, timestamp, content, **extra):
+    return json.dumps({"type": kind, "timestamp": timestamp, "cwd": extra.pop("cwd", "/Users/x"),
+                       "gitBranch": extra.pop("branch", "HEAD"), "message": {"content": content},
+                       **extra})
+
+
+def command_prompt(name, args=""):
+    """A typed slash command as Claude Code records it."""
+    return (f"<command-name>/{name}</command-name>\n<command-message>{name}</command-message>\n"
+            f"<command-args>{args}</command-args>")
 
 
 class RepoTest(unittest.TestCase):
@@ -56,336 +75,7 @@ class RepoTest(unittest.TestCase):
     def tearDown(self):
         os.chdir(self.cwd)
         os.environ.pop("FLO_DATA", None)
-
-
-class EntryFormat(unittest.TestCase):
-    def test_newest_first_at_both_levels(self):
-        text = "# DEMO-1\n\n"
-        text = record.add_entry(text, "2026-08-27", "10:10 AM · ask · older day", "first")
-        text = record.add_entry(text, "2026-08-28", "09:00 AM · ask · newer day", "second")
-        text = record.add_entry(text, "2026-08-28", "11:00 AM · ask · newest", "third")
-        self.assertLess(text.index("## 2026-08-28"), text.index("## 2026-08-27"))
-        self.assertLess(text.index("newest"), text.index("newer day"))
-        self.assertTrue(text.startswith("# DEMO-1"))
-
-    def test_an_entry_lands_below_the_header_not_inside_it(self):
-        """The header carries the thread links and the state-of-play block, so a new date section
-        must open under it rather than displacing it."""
-        text = record.set_links("# chat-20261108\n\n", thread="PROJ-1")
-        text = record.add_entry(text, "2026-11-08", "10:00 AM · ask · first", "body")
-        text = record.set_state_of_play(text, "Waiting on the vendor.")
-        text = record.add_entry(text, "2026-11-09", "09:00 AM · ask · second", "body")
-        self.assertLess(text.index("**Thread:**"), text.index("## Where this stands"))
-        self.assertLess(text.index("## Where this stands"), text.index("## 2026-11-09"))
-        self.assertLess(text.index("## 2026-11-09"), text.index("## 2026-11-08"))
-        self.assertEqual(record.state_of_play(text), ("Waiting on the vendor.", 1))
-
-    def test_history_sends_index_and_newest_only(self):
-        text = "# DEMO-1\n\n"
-        for i in range(5):
-            text = record.add_entry(text, "2026-08-28", f"0{i}:00 AM · ask · entry {i}", f"body {i}")
-        index, newest = record.history(text, keep=2)
-        self.assertEqual(index.count("\n") + 1, 5)
-        self.assertIn("body 4", newest)
-        self.assertIn("body 3", newest)
-        self.assertNotIn("body 2", newest)
-
-    def test_history_caps_the_index(self):
-        text = "# DEMO-1\n\n"
-        for i in range(50):
-            text = record.add_entry(text, "2026-08-28", f"ask · entry {i}", "x")
-        index, _ = record.history(text, max_index=40)
-        self.assertEqual(sum(1 for line in index.splitlines() if line.startswith("L")), 40)
-        self.assertIn("10 older entries", index)
-
-    def test_index_line_numbers_match_the_file(self):
-        text = "# DEMO-1\n\n"
-        for i in range(4):
-            text = record.add_entry(text, "2026-08-28", f"0{i}:00 AM · ask · entry {i}", "body")
-        lines = text.splitlines()
-        for number, heading in re.findall(r"^L(\d+): (.*)$", record.history(text)[0], re.M):
-            self.assertEqual(lines[int(number) - 1], f"### {heading}")
-
-    def test_newest_entry_goes_in_whole_even_over_budget(self):
-        text = record.add_entry("# T\n\n", "2026-08-28", "ask · big", "y" * 9000)
-        _, newest = record.history(text, budget=100)
-        self.assertIn("y" * 9000, newest)
-
-    def test_replace_entry_rewrites_only_the_marked_one(self):
-        text = "# T\n\n"
-        text = record.add_entry(text, "2026-08-28", "01:00 AM · ask · keep me", "untouched")
-        text = record.add_entry(text, "2026-08-28", "02:00 AM · session · old", "sessions/a.md")
-        updated = record.replace_entry(text, "sessions/a.md", "02:00 AM · session · new", "summary\n\nsessions/a.md")
-        self.assertIn("session · new", updated)
-        self.assertNotIn("session · old", updated)
-        self.assertIn("keep me\nuntouched", updated)
-        self.assertIsNone(record.replace_entry(text, "sessions/missing.md", "h", "b"))
-
-    def test_headline_and_quote(self):
-        self.assertEqual(record.headline("a " * 80, limit=10), "a a a a a…")
-        self.assertEqual(record.quote("one\n\ntwo"), "> one\n>\n> two")
-
-
-class Naming(RepoTest):
-    def test_slugify_caps_at_name_words(self):
-        self.assertEqual(record.slugify("Why does the invoice export POST return 409?"),
-                         "why-does-the-invoice-export")
-        self.assertEqual(record.slugify("", ), "")
-
-    def test_minted_names_carry_a_date_and_escalate_only_on_collision(self):
-        import datetime as dt
-        when = dt.datetime(2026, 11, 8, 14, 35).astimezone()
-        self.assertEqual(record.mint_name("nvm node xz error", when, taken=lambda n: False),
-                         "nvm-node-xz-error-20261108")
-        once = {"nvm-node-xz-error-20261108"}
-        self.assertEqual(record.mint_name("nvm node xz error", when, taken=once.__contains__),
-                         "nvm-node-xz-error-20261108-1435")
-        twice = once | {"nvm-node-xz-error-20261108-1435"}
-        self.assertEqual(record.mint_name("nvm node xz error", when, taken=twice.__contains__),
-                         "nvm-node-xz-error-20261108-1435-2")
-
-    def test_name_words_and_title_words_are_separate(self):
-        """One knob fed both the folder limit and session headings; §2e splits them so the folder
-        limit can stay where 142 of 158 names already sit."""
-        self.assertEqual(record.NAME_WORDS, 5)
-        self.assertEqual(sync.TITLE_WORDS, 5)
-        self.assertIsNot(record.NAME_WORDS, sync.TITLE_WORDS * 2)
-
-    def test_reserved_names_can_never_be_minted(self):
-        for reserved in (record.INBOX, record.THREADS, "_anything"):
-            self.assertIsNone(record.NAME.fullmatch(reserved))
-
-
-class Chats(RepoTest):
-    def test_known_prefixes_avoid_false_tickets(self):
-        record.ensure_chat("PROJ-1")
-        self.assertEqual(record.ticket_ids_in("see PROJ-42 and UTF-8 and SHA-256"), ["PROJ-42"])
-
-    def test_env_adds_prefixes(self):
-        os.environ["FLO_TICKET_PREFIXES"] = "OPS"
-        try:
-            self.assertEqual(record.ticket_ids_in("OPS-7 is down"), ["OPS-7"])
-        finally:
-            del os.environ["FLO_TICKET_PREFIXES"]
-
-    def test_chat_from_cwd_and_thread_from_branch(self):
-        folder, created = record.ensure_chat("DEMO-1", "fix the thing")
-        self.assertTrue(created)
-        (folder / "logs").mkdir(exist_ok=True)
-        self.assertEqual(record.chat_from_cwd(folder / "logs"), "DEMO-1")
-        self.assertEqual(record.thread_from_branch("PROJ-1234-sticky-balance"), "PROJ-1234")
-        self.assertIsNone(record.thread_from_branch("master"))
-
-    def test_brief_tells_the_agent_not_to_read_everything(self):
-        record.ensure_chat("DEMO-1", "fix the thing")
-        text = record.brief("DEMO-1")
-        self.assertIn("fix the thing", text)
-        self.assertIn("Never read context.md or a transcript in full", text)
-
-    def test_brief_sends_the_state_of_play_instead_of_the_newest_entries(self):
-        folder, _ = record.ensure_chat("DEMO-1", "fix the thing")
-        context = folder / "context.md"
-        context.write_text(record.set_state_of_play(context.read_text(),
-                                                    "Root cause found; waiting on the vendor."))
-        text = record.brief("DEMO-1")
-        self.assertIn("Where this stands:", text)
-        self.assertIn("waiting on the vendor", text)
-        self.assertNotIn("The newest entries, in full", text)
-        self.assertIn("where the work stands now", text)
-
-
-class Threads(RepoTest):
-    def chat(self, name, thread=None, note="a note"):
-        record.ensure_chat(name, note, thread=thread)
-        record.refresh_threads([thread])
-        return record.chat_dir(name)
-
-    def test_a_thread_groups_folders_and_derives_its_index(self):
-        self.chat("export-409-20261108", "PROJ-2039", "first look")
-        self.chat("export-409-retry-20261110", "PROJ-2039", "second look")
-        self.assertEqual(set(record.thread_members("PROJ-2039")),
-                         {"export-409-20261108", "export-409-retry-20261110"})
-        index = record.find_thread_index("PROJ-2039").read_text()
-        self.assertIn("2 chat(s)", index)
-        self.assertIn("[export-409-20261108](../export-409-20261108/context.md)", index)
-        self.assertIn("second look", index)
-        self.assertEqual(record.thread_of("export-409-20261108"), "PROJ-2039")
-
-    def test_brief_on_a_thread_is_the_index_not_the_chats(self):
-        self.chat("export-409-20261108", "PROJ-2039", "first look")
-        self.chat("export-409-retry-20261110", "PROJ-2039", "second look")
-        text = record.brief("PROJ-2039")
-        self.assertIn("flo thread PROJ-2039 (2 chats", text)
-        self.assertIn("export-409-retry-20261110", text)
-        self.assertIn("Do not open them all", text)
-        self.assertNotIn("Every entry, one line each", text)
-
-    def test_a_thread_of_one_is_briefed_as_that_chat(self):
-        """Otherwise every ticket with a single chat would cost two reads to get at its content."""
-        self.chat("export-409-20261108", "PROJ-2039", "first look")
-        text = record.brief("PROJ-2039")
-        self.assertIn("flo chat export-409-20261108", text)
-        self.assertIn("first look", text)
-
-    def test_a_folder_named_after_a_ticket_still_briefs_as_itself(self):
-        """The 23 ticket-named folders predate threads: they must keep working untouched."""
-        record.ensure_chat("PROJ-2039", "the old shape")
-        text = record.brief("PROJ-2039")
-        self.assertIn("flo chat PROJ-2039", text)
-        self.assertIn("the old shape", text)
-
-    def test_a_folder_named_after_a_thread_is_a_member_of_it(self):
-        record.ensure_chat("security-audit-findings", "the original folder")
-        self.chat("audit-xss-20261108", "security-audit-findings", "a new one")
-        self.assertIn("security-audit-findings", record.thread_members("security-audit-findings"))
-        self.assertIn("audit-xss-20261108", record.thread_members("security-audit-findings"))
-
-    def test_set_thread_moves_a_chat_and_drops_an_emptied_index(self):
-        self.chat("one-20261108", "THREAD-1")
-        self.assertTrue(record.find_thread_index("THREAD-1").exists())
-        changed, removed = record.set_thread("one-20261108", "THREAD-2")
-        self.assertEqual(record.thread_of("one-20261108"), "THREAD-2")
-        self.assertEqual([p.name for p in removed], ["THREAD-1.md"])
-        self.assertFalse(record.thread_index("THREAD-1").exists())
-        self.assertTrue(record.find_thread_index("THREAD-2").exists())
-        record.set_thread("one-20261108", "")
-        self.assertIsNone(record.thread_of("one-20261108"))
-
-    def test_related_is_written_both_ways(self):
-        self.chat("one-20261108")
-        self.chat("two-20261108")
-        record.add_related("one-20261108", ["two-20261108"])
-        for name, other in (("one-20261108", "two-20261108"), ("two-20261108", "one-20261108")):
-            text = (record.chat_dir(name) / "context.md").read_text()
-            self.assertEqual(record.related_in(text), [other])
-            self.assertIn(f"[{other}](../{other}/context.md)", text)
-
-    def test_cli_thread_and_related(self):
-        self.chat("one-20261108")
-        self.chat("two-20261108")
-        self.assertEqual(run_cli("thread", "one-20261108", "PROJ-7")[0], 0)
-        self.assertEqual(record.thread_of("one-20261108"), "PROJ-7")
-        _, out, _ = run_cli("thread", "one-20261108")
-        self.assertIn("thread PROJ-7", out)
-        self.assertEqual(run_cli("related", "one-20261108", "two-20261108")[0], 0)
-        self.assertEqual(record.related_in(
-            (record.chat_dir("two-20261108") / "context.md").read_text()), ["one-20261108"])
-        self.assertEqual(run_cli("thread", "one-20261108", "-")[0], 0)
-        self.assertIsNone(record.thread_of("one-20261108"))
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-
-    def test_cli_thread_refuses_an_unknown_chat(self):
-        code, _, err = run_cli("thread", "nope-20261108", "PROJ-7")
-        self.assertEqual(code, 1)
-        self.assertIn("no chat called", err)
-
-
-class DataRoots(unittest.TestCase):
-    """Code and data in separate repos: the split that lets one code clone serve a work data repo
-    on one machine and a personal one on another."""
-
-    def setUp(self):
-        self.code = make_repo(workflows=False)
-        self.mine = make_repo()
-        self.theirs = make_repo()
-        self.cwd = os.getcwd()
-        record.set_root(self.code, [self.mine, self.theirs])
-
-    def tearDown(self):
-        os.chdir(self.cwd)
-        os.environ.pop("FLO_DATA", None)
-        record.set_root(self.code, [self.code])
-
-    def test_writes_go_to_the_first_root(self):
-        record.ensure_chat("fresh-20261108", "a note")
-        self.assertTrue((self.mine / "workflows" / "fresh-20261108" / "context.md").exists())
-        self.assertEqual(record.STATE, self.mine / ".flo")
-        self.assertEqual(sync.state_path().parent, self.mine / ".flo")
-
-    def test_reads_span_every_root(self):
-        (self.theirs / "workflows" / "far-20261108").mkdir(parents=True)
-        (self.theirs / "workflows" / "far-20261108" / "context.md").write_text("# far-20261108\n\n")
-        record.forget()
-        self.assertIn("far-20261108", record.chat_names())
-        self.assertTrue(record.chat_exists("far-20261108"))
-        self.assertEqual(record.chat_dir("far-20261108").parent.parent, self.theirs)
-        self.assertIn("flo chat far-20261108", record.brief("far-20261108"))
-
-    def test_commit_splits_paths_between_the_repos_that_own_them(self):
-        record.ensure_chat("fresh-20261108", "a note")
-        (self.code / "config.toml").write_text('data = "%s"\n' % self.mine)
-        with record.locked():
-            record.commit([self.code / "config.toml",
-                           record.chat_dir("fresh-20261108") / "context.md"], "one call, two repos")
-        self.assertIn("config.toml", git(self.code, "show", "--name-only", "--format=", "HEAD"))
-        self.assertIn("workflows/fresh-20261108/context.md",
-                      git(self.mine, "show", "--name-only", "--format=", "HEAD"))
-        self.assertEqual(git(self.mine, "status", "--porcelain").strip(), "")
-
-    def test_a_path_in_no_root_is_skipped_rather_than_crashing(self):
-        stray = Path(tempfile.mkdtemp()) / "stray.md"
-        stray.write_text("x")
-        with record.locked():
-            record.commit([stray], "nothing to do")
-        self.assertIsNone(record.owning_root(stray))
-
-    def test_flo_data_wins_over_config_toml(self):
-        (self.code / "config.toml").write_text('data = "%s"\n' % self.theirs)
-        self.assertEqual(record.resolve_data_roots(self.code), [self.theirs])
-        os.environ["FLO_DATA"] = f"{self.mine}{os.pathsep}{self.theirs}"
-        self.assertEqual(record.resolve_data_roots(self.code), [self.mine, self.theirs])
-
-    def test_no_data_key_keeps_everything_in_the_code_repo(self):
-        self.assertEqual(record.resolve_data_roots(self.code), [self.code])
-
-    def test_a_bare_data_clone_gets_its_own_gitignore(self):
-        """.flo/ is machine-local, and a data repo cloned without one would commit its sync state."""
-        bare = make_repo(gitignore=False)
-        record.set_root(self.code, [bare])
-        self.assertEqual(record.ensure_data_root(), bare / ".gitignore")
-        self.assertIn(".flo/", (bare / ".gitignore").read_text())
-        self.assertIsNone(record.ensure_data_root(), "writing it twice would clobber an edit")
-
-
-class Concurrency(RepoTest):
-    def test_parallel_writers_lose_nothing(self):
-        record.ensure_chat("DEMO-1")
-        record.commit([record.chat_dir("DEMO-1") / "context.md"], "scaffold")
-        workers = [multiprocessing.Process(target=write_entries, args=(self.repo, w, 8)) for w in range(4)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join()
-            self.assertEqual(worker.exitcode, 0)
-        text = (record.chat_dir("DEMO-1") / "context.md").read_text()
-        self.assertEqual(text.count("### "), 32)
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-        self.assertEqual(git(self.repo, "log", "--oneline").count("worker"), 32)
-
-    def test_commit_takes_only_its_own_paths(self):
-        mine, theirs = self.repo / "mine.txt", self.repo / "theirs.txt"
-        mine.write_text("a")
-        theirs.write_text("b")
-        git(self.repo, "add", "theirs.txt")
-        with record.locked():
-            record.commit([mine], "mine only")
-        self.assertEqual(git(self.repo, "show", "--name-only", "--format=", "HEAD").split(), ["mine.txt"])
-        self.assertIn("A  theirs.txt", git(self.repo, "status", "--porcelain"))
-
-    def test_change_lock_refuses_a_second_holder(self):
-        with record.locked("change-DEMO-1"):
-            child = subprocess.run([sys.executable, "-c", (
-                "import sys; sys.path.insert(0, %r)\n"
-                "from flo import record\nrecord.set_root(%r)\n"
-                "try:\n    with record.locked('change-DEMO-1', wait=False): print('got it')\n"
-                "except BlockingIOError: print('refused')") % (str(Path(__file__).parent.parent), str(self.repo))],
-                capture_output=True, text=True)
-        self.assertEqual(child.stdout.strip(), "refused")
-
-
-def transcript_line(kind, timestamp, content, **extra):
-    return json.dumps({"type": kind, "timestamp": timestamp, "cwd": extra.pop("cwd", "/Users/x"),
-                       "gitBranch": extra.pop("branch", "HEAD"), "message": {"content": content}, **extra})
+        record.ROOT_ERROR = None
 
 
 class AgentRoots(RepoTest):
@@ -398,10 +88,8 @@ class AgentRoots(RepoTest):
         cursor.PROJECTS = Path(tempfile.mkdtemp())
         codex.SESSIONS = Path(tempfile.mkdtemp())
         (self.projects / "-Users-x").mkdir()
-        record.ensure_chat("PROJ-1")
         with record.locked():
-            record.commit([record.chat_dir("PROJ-1") / "context.md",
-                           *[p for p in [record.ensure_data_root()] if p]], "scaffold")
+            record.commit([p for p in [record.ensure_data_root()] if p], "scaffold")
 
     def tearDown(self):
         claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS = self.saved_roots
@@ -412,15 +100,163 @@ class AgentRoots(RepoTest):
         path.write_text("\n".join(lines) + "\n")
         return path
 
-    def only_session(self, chat):
-        found = list((record.chat_dir(chat) / "sessions").glob("*.md"))
-        self.assertEqual(len(found), 1, f"{chat}: {found}")
+    def folders(self):
+        return sorted(path.name for path in record.session_dirs())
+
+    def only_folder(self):
+        found = record.session_dirs()
+        self.assertEqual(len(found), 1, f"expected one folder, got {[p.name for p in found]}")
         return found[0]
 
-    def on(self, timestamp):
-        """The local date a UTC timestamp falls on, which is what names a minted folder."""
-        return f"{sync.local_time(timestamp):%Y%m%d}"
+    def only_session(self):
+        return self.only_folder() / record.SESSION_FILE
 
+
+# --- naming -----------------------------------------------------------------------------------
+
+class Naming(RepoTest):
+    def test_slugify_caps_at_name_words(self):
+        self.assertEqual(record.slugify("Why does the invoice export POST return 409?"),
+                         "why-does-the-invoice-export")
+        self.assertEqual(record.slugify("  --  "), "")
+
+    def test_sid8_is_the_stable_part_of_a_name(self):
+        self.assertEqual(record.sid8("00000000-0000-0000-0000-000000000000"), "00000000")
+        self.assertEqual(record.sid8("0199-aaaa"), "0199aaaa")
+        self.assertEqual(record.sid8(""), "00000000")
+        self.assertEqual(record.sid8(None), "00000000")
+
+    def test_folder_name_puts_the_date_first_and_the_id_last(self):
+        name = record.folder_name("Redaction and flat folders",
+                                  sync.local_time("2026-11-09T10:00:00+07:00"), "a3f9c1b2-dead")
+        self.assertEqual(name, "20261109-redaction-and-flat-folders-a3f9c1b2")
+        found = record.FOLDER.match(name)
+        self.assertEqual((found.group(1), found.group(3)), ("20261109", "a3f9c1b2"))
+
+    def test_an_untitled_session_still_gets_a_name(self):
+        name = record.folder_name("", sync.local_time("2026-11-09T10:00:00+07:00"), "abcdefgh")
+        self.assertEqual(name, "20261109-session-abcdefgh")
+
+    def test_folders_sort_chronologically(self):
+        """Date-first is the point of the rename: `ls` is a timeline."""
+        when = sync.local_time("2026-11-09T10:00:00+07:00")
+        names = [record.folder_name("b topic", when, "11111111"),
+                 record.folder_name("a topic", sync.local_time("2026-12-01T10:00:00+07:00"),
+                                    "22222222")]
+        self.assertEqual(sorted(names)[-1][:8], "20261201")
+
+
+# --- read and write roots ---------------------------------------------------------------------
+
+class Roots(unittest.TestCase):
+    """Code and data in separate repos, and one machine recording into exactly one of them."""
+
+    def setUp(self):
+        self.code = make_repo(workflows=False)
+        self.mine = make_repo()
+        self.theirs = make_repo()
+        self.cwd = os.getcwd()
+        record.set_root(self.code, [self.mine, self.theirs])
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        os.environ.pop("FLO_DATA", None)
+        record.ROOT_ERROR = None
+        record.set_root(self.code, [self.code])
+
+    def test_writes_go_to_the_write_root(self):
+        record.ensure_session_dir("20261108-fresh-aaaaaaaa")
+        self.assertTrue((self.mine / "workflows" / "20261108-fresh-aaaaaaaa").is_dir())
+        self.assertEqual(record.STATE, self.mine / ".flo")
+        self.assertEqual(sync.state_path().parent, self.mine / ".flo")
+
+    def test_write_need_not_be_listed_in_read(self):
+        """`write` is always readable: listing it is optional, never required."""
+        record.set_root(self.code, [self.theirs], write=self.mine)
+        self.assertEqual(record.WRITE, self.mine)
+        self.assertEqual(record.READ_ROOTS, [self.mine, self.theirs])
+
+    def test_reads_span_every_root(self):
+        folder = self.theirs / "workflows" / "20261108-far-away-bbbbbbbb"
+        folder.mkdir(parents=True)
+        (folder / record.SESSION_FILE).write_text(
+            "---\nsession: b\nstarted: 2026-11-08T10:00:00+07:00\n---\n\n# Far away\n\n"
+            "## Summary\n\nIt was a header mismatch.\n\n## Transcript\n\n")
+        record.forget()
+        self.assertIn("20261108-far-away-bbbbbbbb", [p.name for p in record.session_dirs()])
+        self.assertTrue(record.session_exists("20261108-far-away-bbbbbbbb"))
+        self.assertEqual(record.session_dir("20261108-far-away-bbbbbbbb").parent.parent,
+                         self.theirs)
+        self.assertIn("Far away", record.brief("far-away"))
+
+    def test_a_second_root_is_read_only(self):
+        """restate() used to guard this by hand; now one predicate covers every writer."""
+        mine = self.mine / "workflows" / "20261108-mine-cccccccc" / record.SESSION_FILE
+        theirs = self.theirs / "workflows" / "20261108-theirs-dddddddd" / record.SESSION_FILE
+        self.assertTrue(record.writable(mine))
+        self.assertFalse(record.writable(theirs))
+
+    def test_new_read_write_keys(self):
+        (self.code / "config.local.toml").write_text(
+            f'read = ["{self.mine}", "{self.theirs}"]\nwrite = "{self.mine}"\n')
+        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+
+    def test_write_is_prepended_to_read_when_omitted(self):
+        (self.code / "config.local.toml").write_text(
+            f'read = ["{self.theirs}"]\nwrite = "{self.mine}"\n')
+        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+
+    def test_two_write_roots_are_a_configuration_error(self):
+        """Two would either duplicate every session or silently drop half of them."""
+        (self.code / "config.local.toml").write_text(
+            f'read = ["{self.mine}"]\nwrite = ["{self.mine}", "{self.theirs}"]\n')
+        record.ROOT_ERROR = None
+        record.resolve_roots(self.code)
+        self.assertIn("write takes one path", record.ROOT_ERROR)
+
+    def test_the_old_data_key_still_means_what_it_meant(self):
+        (self.code / "config.local.toml").write_text(
+            f'data = "{self.mine}{os.pathsep}{self.theirs}"\n')
+        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+
+    def test_flo_data_wins_over_the_config_file(self):
+        (self.code / "config.local.toml").write_text(f'write = "{self.theirs}"\n')
+        self.assertEqual(record.resolve_roots(self.code), ([self.theirs], self.theirs))
+        os.environ["FLO_DATA"] = f"{self.mine}{os.pathsep}{self.theirs}"
+        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+
+    def test_nothing_configured_keeps_everything_in_the_code_repo(self):
+        self.assertEqual(record.resolve_roots(self.code), ([self.code], self.code))
+
+    def test_commit_splits_paths_between_the_repos_that_own_them(self):
+        folder, _ = record.ensure_session_dir("20261108-fresh-eeeeeeee")
+        (folder / record.SESSION_FILE).write_text("# fresh\n")
+        (self.code / "config.toml").write_text('agent = "claude"\n')
+        with record.locked():
+            record.commit([self.code / "config.toml", folder / record.SESSION_FILE],
+                          "one call, two repos")
+        self.assertIn("config.toml", git(self.code, "show", "--name-only", "--format=", "HEAD"))
+        self.assertIn("workflows/20261108-fresh-eeeeeeee/session.md",
+                      git(self.mine, "show", "--name-only", "--format=", "HEAD"))
+        self.assertEqual(git(self.mine, "status", "--porcelain").strip(), "")
+
+    def test_a_path_in_no_root_is_skipped_rather_than_crashing(self):
+        stray = Path(tempfile.mkdtemp()) / "stray.md"
+        stray.write_text("x")
+        with record.locked():
+            record.commit([stray], "nothing to do")
+        self.assertIsNone(record.owning_root(stray))
+
+    def test_a_bare_data_clone_gets_its_own_gitignore(self):
+        """.flo/ is machine-local, and a data repo cloned without one would commit its sync state."""
+        bare = make_repo(gitignore=False)
+        record.set_root(self.code, [bare])
+        self.assertEqual(record.ensure_data_root(), bare / ".gitignore")
+        self.assertIn(".flo/", (bare / ".gitignore").read_text())
+        self.assertIsNone(record.ensure_data_root(), "writing it twice would clobber an edit")
+
+
+# --- frontmatter ------------------------------------------------------------------------------
 
 class Frontmatter(AgentRoots):
     def test_a_placeholder_is_quoted_so_the_yaml_stays_valid(self):
@@ -429,15 +265,10 @@ class Frontmatter(AgentRoots):
         self.write_session("aaaaaaaa-1111", [
             transcript_line("user", "2026-10-18T03:00:00Z", "something vague", branch="")])
         sync.sync(quiet=True)
-        text = self.only_session(record.INBOX).read_text()
-        front = text.split("---\n")[1]
-        self.assertIn('branch: "-"', front)
-        self.assertIn('chat: "-"', front)
-        self.assertIn('thread: "-"', front)
-        self.assertNotIn("branch: -\n", front)
-        for line in front.splitlines():
-            key, _, value = line.partition(": ")
-            self.assertFalse(value.strip() == "-", line)
+        for line in self.only_session().read_text().split("\n---\n")[0].splitlines():
+            if ": " in line:
+                _, _, value = line.partition(": ")
+                self.assertFalse(value.strip() == "-", line)
 
     def test_real_values_are_left_bare(self):
         self.assertEqual(sync.yaml_value("PROJ-9"), "PROJ-9")
@@ -451,19 +282,32 @@ class Frontmatter(AgentRoots):
         self.assertEqual(sync.yaml_value('"quoted"'), '"\\"quoted\\""')
         self.assertEqual(sync.yaml_value("*star"), '"*star"')
 
+    def test_the_routing_keys_are_gone(self):
+        """`chat:` and `thread:` described a grouping that no longer exists."""
+        self.write_session("aaaaaaaa-2222", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "why does it fail?")])
+        sync.sync(quiet=True)
+        front = self.only_session().read_text().split("\n---\n")[0]
+        self.assertNotIn("chat:", front)
+        self.assertNotIn("thread:", front)
+        self.assertIn("session:", front)
+        self.assertIn("source:", front)
+
     def test_the_digest_reads_a_quoted_header_back(self):
         self.write_session("bbbbbbbb-2222", [
             transcript_line("user", "2026-10-18T03:00:00Z", "something vague", branch="")])
         sync.sync(quiet=True)
-        key = next(iter(sync.load_state()))
-        line = sync.chat_digest(key, sync.load_state()[key])
-        self.assertIn("· 2026-10-18 · /Users/x ·", line)
+        started, title, _ = record.digest(self.only_folder())
+        self.assertEqual(started, "2026-10-18")
+        self.assertEqual(title, "something vague")
 
+
+# --- the turn index ---------------------------------------------------------------------------
 
 class Toc(AgentRoots):
     def long_session(self, name="cccccccc-3333"):
         return self.write_session(name, [
-            transcript_line("user", "2026-10-18T03:00:00Z", "why does PROJ-1 return 409?"),
+            transcript_line("user", "2026-10-18T03:00:00Z", "why does the POST return 409?"),
             transcript_line("assistant", "2026-10-18T03:01:00Z", [
                 {"type": "text", "text": "Looking.\n\n### Decisions\n\nnot a turn heading"},
                 {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "x\n" * 40}}]),
@@ -480,7 +324,7 @@ class Toc(AgentRoots):
     def test_every_range_starts_on_its_turn_and_stops_before_the_next(self):
         self.long_session()
         sync.sync(quiet=True)
-        text = self.only_session("PROJ-1").read_text()
+        text = self.only_session().read_text()
         lines = text.splitlines()
         rows = self.rows(text)
         self.assertEqual([label for _, _, label in rows],
@@ -492,14 +336,13 @@ class Toc(AgentRoots):
             inside = lines[start:end]
             self.assertFalse([line for line in inside if sync.TURN_HEADING.match(line)],
                              f"{label} swallowed another turn")
-        self.assertEqual(rows[0][0] - 1, lines.index("### you · 2026-10-18 10:00"))
         self.assertEqual([r[0] for r in rows[1:]], [r[1] + 1 for r in rows[:-1]])
         self.assertEqual(rows[-1][1], len(lines))
 
     def test_a_range_sliced_out_is_that_turn_and_its_tool_output(self):
         self.long_session()
         sync.sync(quiet=True)
-        path = self.only_session("PROJ-1")
+        path = self.only_session()
         start, end, _ = self.rows(path.read_text())[1]
         cut = subprocess.run(["sed", "-n", f"{start},{end}p", str(path)],
                              capture_output=True, text=True).stdout
@@ -511,7 +354,7 @@ class Toc(AgentRoots):
     def test_the_block_sits_above_the_transcript_and_is_idempotent(self):
         self.long_session()
         sync.sync(quiet=True)
-        text = self.only_session("PROJ-1").read_text()
+        text = self.only_session().read_text()
         self.assertLess(text.index("## Summary"), text.index("## Turns"))
         self.assertLess(text.index("## Turns"), text.index("## Transcript"))
         lines = text.splitlines()
@@ -525,473 +368,554 @@ class Toc(AgentRoots):
     def test_the_summary_is_still_found_with_a_block_in_the_way(self):
         self.long_session()
         sync.sync(quiet=True)
-        path = self.only_session("PROJ-1")
+        path = self.only_session()
         self.assertEqual(sync.existing_summary(path), sync.SUMMARY_PENDING)
         path.write_text(path.read_text().replace(sync.SUMMARY_PENDING, "It was a header mismatch."))
         self.assertEqual(sync.existing_summary(path), "It was a header mismatch.")
 
 
+# --- capture ----------------------------------------------------------------------------------
+
 class Sync(AgentRoots):
-    def test_session_is_rendered_routed_and_committed(self):
+    def test_a_session_becomes_one_folder_named_after_itself(self):
         self.write_session("aaaaaaaa-1111", [
-            transcript_line("user", "2026-10-18T03:00:00Z", "<system-reminder>noise</system-reminder>"),
-            transcript_line("user", "2026-10-18T03:00:01Z", "why does PROJ-9 return 409?"),
+            transcript_line("user", "2026-10-18T03:00:00Z",
+                            "<system-reminder>noise</system-reminder>"),
+            transcript_line("user", "2026-10-18T03:00:01Z", "why does the export POST return 409?"),
             transcript_line("assistant", "2026-10-18T03:00:02Z", [
                 {"type": "text", "text": "Looking."},
-                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "echo ```"}}]),
-            transcript_line("user", "2026-10-18T03:00:03Z", [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "```\nout"}]),
-            json.dumps({"type": "ai-title", "aiTitle": "409 on invoice export POST"}),
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]),
         ])
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(sync.sync(), 1)
-        chat = f"409-on-invoice-export-post-{self.on('2026-10-18T03:00:01Z')}"
-        text = self.only_session(chat).read_text()
-        self.assertIn("> why does PROJ-9 return 409?", text)
-        self.assertNotIn("noise", text)
-        self.assertIn("````\n```\nout\n````", text)
-        self.assertIn(f"chat: {chat}", text)
-        self.assertIn("thread: PROJ-9", text)
-        context = (record.chat_dir(chat) / "context.md").read_text()
-        self.assertIn("· session · 409 on invoice export POST", context)
-        self.assertIn(f"workflows/{chat}/sessions/", context)
-        self.assertEqual(record.thread_members("PROJ-9"), [chat])
-        self.assertIn(chat, record.find_thread_index("PROJ-9").read_text())
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-        self.assertEqual(sync.sync(quiet=True), 0, "an unchanged transcript is skipped")
+        self.assertEqual(sync.sync(quiet=True), 1)
+        folder = self.only_folder()
+        self.assertEqual(folder.name, "20261018-why-does-the-export-post-aaaaaaaa")
+        text = (folder / record.SESSION_FILE).read_text()
+        self.assertIn("# why does the export POST return 409?", text)
+        self.assertIn("**call** `Bash`", text)
+        self.assertNotIn("system-reminder", text)
+        self.assertIn("workflows/20261018-why-does-the-export-post-aaaaaaaa/session.md",
+                      git(self.repo, "show", "--name-only", "--format=", "HEAD"))
 
-    def test_unroutable_session_waits_in_the_inbox(self):
-        self.write_session("bbbbbbbb-2222", [
-            transcript_line("user", "2026-10-18T05:00:00Z", "adjust my dotfiles, UTF-8 please")])
+    def test_nothing_is_routed_so_nothing_needs_an_inbox(self):
+        """The old design had three routing rules and a fallback folder for when all three missed.
+        A session with no cwd, no branch and no ticket id is now just a session."""
+        self.write_session("bbbbbbbb-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "what is a monad?", cwd="", branch="")])
         sync.sync(quiet=True)
-        self.assertIn("adjust my dotfiles", self.only_session(record.INBOX).read_text())
-        self.assertFalse(record.chat_dir("UTF-8").exists())
-        self.assertNotIn(record.INBOX, record.chat_names())
-        self.assertNotIn(record.THREADS, record.chat_names())
+        self.assertEqual(self.folders(), ["20261018-what-is-a-monad-bbbbbbbb"])
+        self.assertFalse((self.repo / "workflows" / "_inbox").exists())
+        self.assertFalse((self.repo / "workflows" / "_threads").exists())
 
-    def test_a_rule_takes_a_session_out_of_the_inbox(self):
-        path = self.write_session("bbbbbbbb-3333", [
-            transcript_line("user", "2026-10-18T05:00:00Z", "something vague")])
+    def test_two_sessions_about_one_thing_get_a_folder_each(self):
+        for name, stamp in (("aaaaaaaa-1111", "03:00:00"), ("bbbbbbbb-2222", "04:00:00")):
+            self.write_session(name, [transcript_line(
+                "user", f"2026-10-18T{stamp}Z", "PROJ-2041 invoice pdf exports")])
         sync.sync(quiet=True)
-        with open(path, "a") as handle:
-            handle.write(transcript_line("user", "2026-10-18T05:10:00Z", "it is PROJ-1 after all") + "\n")
-        sync.sync(quiet=True)
-        self.assertEqual(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md")), [])
-        self.only_session("PROJ-1")
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
+        self.assertEqual(self.folders(),
+                         ["20261018-proj-2041-invoice-pdf-exports-aaaaaaaa",
+                          "20261018-proj-2041-invoice-pdf-exports-bbbbbbbb"])
 
-    def test_a_branch_names_the_thread_and_the_folder_is_minted_from_the_title(self):
-        self.write_session("cccccccc-3333", [
-            transcript_line("user", "2026-10-18T06:00:00Z", "fix the sticky summary card",
-                            branch="PROJ-77-fix")])
+    def test_a_resumed_session_keeps_its_folder_even_when_the_title_changes(self):
+        """The slug comes from a title that arrives late and is rewritten by the summary, so the
+        folder has to be pinned or every improvement would orphan a folder."""
+        path = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "first question")])
         sync.sync(quiet=True)
-        chat = f"fix-the-sticky-summary-card-{self.on('2026-10-18T06:00:00Z')}"
-        self.assertIn("· session ·", (record.chat_dir(chat) / "context.md").read_text())
-        self.assertEqual(record.thread_of(chat), "PROJ-77")
-        self.assertEqual(record.thread_members("PROJ-77"), [chat])
+        first = self.only_folder().name
+        path.write_text(path.read_text() + transcript_line(
+            "assistant", "2026-10-18T03:05:00Z", [{"type": "text", "text": "more"}]) + "\n"
+            + json.dumps({"type": "ai-title", "aiTitle": "A much better title"}) + "\n")
+        sync.sync(quiet=True)
+        self.assertEqual(self.folders(), [first], "a resumed session must not fork a second folder")
 
-    def test_an_existing_folder_name_in_a_prompt_routes_to_that_folder(self):
-        record.ensure_chat("summary-card-non-sticky")
-        self.write_session("dddddddd-4444", [
-            transcript_line("user", "2026-10-18T07:00:00Z", "back on summary-card-non-sticky")])
+    def test_a_lost_sync_state_does_not_duplicate_a_folder(self):
+        """`.flo/` is gitignored, so a folder that arrived over git has no state entry here."""
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "first question")])
         sync.sync(quiet=True)
-        self.assertIn("· session ·",
-                      (record.chat_dir("summary-card-non-sticky") / "context.md").read_text())
-
-    def test_a_resumed_session_keeps_its_minted_folder(self):
-        path = self.write_session("eeeeeeee-4444", [
-            transcript_line("user", "2026-10-18T06:00:00Z", "fix the sticky summary card",
-                            branch="PROJ-77-fix")])
+        first = self.only_folder().name
+        sync.state_path().unlink()
         sync.sync(quiet=True)
-        before = record.chat_names()
-        with open(path, "a") as handle:
-            handle.write(transcript_line("user", "2026-10-18T06:30:00Z", "one more thing",
-                                         branch="PROJ-77-fix") + "\n")
-        sync.sync(quiet=True)
-        self.assertEqual(record.chat_names(), before, "a grown transcript must not mint a second folder")
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
+        self.assertEqual(self.folders(), [first])
+        self.assertEqual(record.find_by_id("aaaaaaaa-1111").name, first)
 
     def test_flo_own_runs_are_skipped(self):
-        self.write_session("eeeeeeee-5555", [
-            transcript_line("user", "2026-10-18T08:00:00Z", f"{runner.PROMPT_MARK}\nflo ticket PROJ-1")])
+        self.write_session("dddddddd-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", f"{sync.PROMPT_MARK}\ndo the thing")])
         self.assertEqual(sync.sync(quiet=True), 0)
+        self.assertEqual(self.folders(), [])
 
-    def test_summary_survives_a_rerender_and_updates_the_heading(self):
-        path = self.write_session("ffffffff-6666", [
-            transcript_line("user", "2026-10-18T09:00:00Z", "PROJ-1 check the balance")])
-        sync.sync(quiet=True)
-        state = sync.load_state()
-        state[str(path)]["mtime"] -= 3600
-        sync.save_state(state)
-        real = sync.summarise_text
-        sync.summarise_text = lambda transcript: ("Balance is cached for 5 min.\n\n**Decisions** none",
-                                                  "balance cache window")
-        try:
-            self.assertEqual(sync.summarise(quiet=True), 1)
-        finally:
-            sync.summarise_text = real
-        session_md = self.only_session("PROJ-1").read_text()
-        self.assertIn("## Summary\n\nBalance is cached", session_md)
-        context = (record.chat_dir("PROJ-1") / "context.md").read_text()
-        self.assertIn("· session · balance cache window", context)
-        with open(path, "a") as handle:
-            handle.write(transcript_line("user", "2026-10-18T09:05:00Z", "one more thing") + "\n")
-        sync.sync(quiet=True)
-        self.assertIn("Balance is cached", self.only_session("PROJ-1").read_text())
-
-
-class Filing(AgentRoots):
-    """The inbox, summarised, then filed by the brain model (stubbed: no real model calls)."""
-    def setUp(self):
-        super().setUp()
-        self.real_call = sync.call_model
-        self.calls = []
-
-    def tearDown(self):
-        sync.call_model = self.real_call
-        super().tearDown()
-
-    def inbox_session(self, name, prompt, title):
-        path = self.write_session(name, [transcript_line("user", "2026-10-18T05:00:00Z", prompt)])
-        sync.sync(quiet=True)
-        state = sync.load_state()
-        state[str(path)].update(title=title, summarised_mtime=state[str(path)]["mtime"])
-        sync.save_state(state)
-        return path
-
-    def answer(self, text):
-        def call(prompt, model):
-            self.calls.append((prompt, model))
-            return text
-        sync.call_model = call
-
-    def test_summary_asks_for_a_short_title(self):
-        self.answer("Fixed it.\n\nTITLE: whitelist 401 on staging gateway today")
-        self.assertEqual(sync.summarise_text("transcript"), ("Fixed it.", "whitelist 401 on staging gateway"))
-        self.assertEqual(self.calls[0][1], "haiku")
-
-    def test_the_prompt_forbids_a_catch_all_and_asks_for_the_plus_protocol(self):
-        self.inbox_session("aaaaaaaa-0001", "a one-off question", "a one-off")
-        self.answer("")
-        sync.file_inbox(quiet=True)
-        prompt = self.calls[0][0]
-        self.assertIn("Never file a chat into a general-purpose, miscellaneous or catch-all", prompt)
-        self.assertIn("`<id> +<name>`", prompt)
-        self.assertIn("@<thread>", prompt)
-        self.assertIn("- PROJ-1:", prompt)
-
-    def test_brain_mints_one_folder_per_chat_and_groups_them_by_thread(self):
-        self.inbox_session("aaaaaaaa-0001", "why does the whitelist return 401", "whitelist 401")
-        self.inbox_session("bbbbbbbb-0002", "same 401 again", "whitelist 401 again")
-        self.inbox_session("cccccccc-0003", "the balance is wrong", "balance")
-        self.answer("aaaaaaaa +login-redirect-401 @login-redirect-401\n"
-                    "bbbbbbbb +login-redirect-retry @login-redirect-401\n"
-                    "cccccccc PROJ-1")
-        self.assertEqual(sync.file_inbox(quiet=True), 3)
-        self.assertEqual(self.calls[0][1], "opus")
-        day = self.on("2026-10-18T05:00:00Z")
-        first, second = f"login-redirect-401-{day}", f"login-redirect-retry-{day}"
-        self.only_session(first)
-        self.only_session(second)
-        self.assertEqual(set(record.thread_members("login-redirect-401")), {first, second})
-        self.assertIn("· session · whitelist 401 again",
-                      (record.chat_dir(second) / "context.md").read_text())
-        self.assertIn("· session · balance", (record.chat_dir("PROJ-1") / "context.md").read_text())
-        self.assertIn(first, record.find_thread_index("login-redirect-401").read_text())
-        self.assertEqual(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md")), [])
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-
-    def test_two_chats_minting_the_same_name_still_get_their_own_folder(self):
-        """One chat, one folder: the thread is what groups them, not the folder name."""
-        self.inbox_session("aaaaaaaa-0001", "the whitelist 401", "whitelist 401")
-        self.inbox_session("bbbbbbbb-0002", "the whitelist 401 again", "whitelist 401 again")
-        self.answer("aaaaaaaa +login-redirect-401 @w401\nbbbbbbbb +login-redirect-401 @w401")
-        self.assertEqual(sync.file_inbox(quiet=True), 2)
-        self.assertEqual(len(record.thread_members("w401")), 2)
-        for name in record.thread_members("w401"):
-            self.assertTrue(name.startswith("login-redirect-401-"))
-            self.only_session(name)
-
-    def test_bad_answers_leave_the_session_in_the_inbox(self):
-        self.inbox_session("dddddddd-0004", "something", "something")
-        self.answer("dddddddd +this-name-has-far-too-many-words\nzzzzzzzz other")
-        self.assertEqual(sync.file_inbox(quiet=True), 0)
-        self.answer("dddddddd a-folder-that-does-not-exist")
-        self.assertEqual(sync.file_inbox(quiet=True), 0, "a bare name must name an existing folder")
-        self.answer("")
-        self.assertEqual(sync.file_inbox(quiet=True), 0)
-        self.assertEqual(len(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md"))), 1)
-
-    def test_parse_filing_reads_every_shape_of_answer(self):
-        record.ensure_chat("already-here-20261018")
-        ids = {"aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"}
-        parsed = sync.parse_filing(
-            "aaaaaaaa +new-work\n"
-            "bbbbbbbb already-here-20261018 @PROJ-3\n"
-            "`cccccccc` `+other-work` @`PROJ-3`\n"
-            "dddddddd +Mixed-Case\n"
-            "eeeeeeee +unknown-chat\n"
-            "garbage line\n", ids)
-        self.assertEqual(parsed["aaaaaaaa"], ("new-work", True, None))
-        self.assertEqual(parsed["bbbbbbbb"], ("already-here-20261018", False, "PROJ-3"))
-        self.assertEqual(parsed["cccccccc"], ("other-work", True, "PROJ-3"))
-        self.assertEqual(parsed["dddddddd"], ("mixed-case", True, None))
-        self.assertNotIn("eeeeeeee", parsed)
-
-    def test_the_digest_is_scoped_rather_than_listing_every_folder(self):
-        for i in range(sync.DIGEST_CHATS + 10):
-            record.ensure_chat(f"chat-{i:03d}-20261018", "note")
-        record.ensure_chat("threaded-20261018", "note", thread="PROJ-9")
-        record.refresh_threads(["PROJ-9"])
-        digest = sync.filing_digest()
-        listed = [line for line in digest.splitlines() if line.startswith("- ") and ":" in line]
-        self.assertLessEqual(len([line for line in listed if not line.startswith("- @")]),
-                             sync.DIGEST_CHATS)
-        self.assertIn("- @PROJ-9: 1 chat(s)", digest, "threads stay complete")
-
-    def age(self, path, seconds):
-        """Backdates the transcript itself, so every later sync agrees on its age."""
-        moment = path.stat().st_mtime - seconds
-        os.utime(path, (moment, moment))
-        sync.sync(quiet=True)
-
-    def test_old_history_costs_no_summary_but_is_filed_from_its_title(self):
-        path = self.write_session("abababab-0006", [
-            transcript_line("user", "2026-09-01T05:00:00Z", "why is the dashboard css not loading")])
-        sync.sync(quiet=True)
-        self.age(path, sync.SUMMARY_MAX_AGE + 60)
-        self.answer("abababab +dashboard-css-loading")
-        self.assertEqual(sync.summarise(quiet=True), 0)
-        self.assertEqual(self.calls, [], "history is never sent to the summary model")
-        self.assertEqual(sync.file_inbox(quiet=True), 1)
-        self.assertIn("· why is the dashboard css not loading", self.calls[0][0])
-        chat = f"dashboard-css-loading-{self.on('2026-09-01T05:00:00Z')}"
-        self.assertIn("· session · why is the dashboard css not loading",
-                      (record.chat_dir(chat) / "context.md").read_text())
-
-    def test_failing_calls_stop_until_the_transcript_changes(self):
-        path = self.write_session("cdcdcdcd-0007", [transcript_line("user", "2026-10-18T05:00:00Z", "hi")])
-        sync.sync(quiet=True)
-        self.age(path, 3600)
-        self.answer("")
-        for _ in range(sync.MAX_TRIES + 2):
-            sync.summarise(quiet=True)
-        self.assertEqual(len(self.calls), sync.MAX_TRIES)
-        with open(path, "a") as handle:
-            handle.write(transcript_line("user", "2026-10-18T05:10:00Z", "more") + "\n")
-        sync.sync(quiet=True)
-        self.age(path, 3600)
-        sync.summarise(quiet=True)
-        self.assertEqual(len(self.calls), sync.MAX_TRIES + 1, "a changed transcript gets a fresh try")
-
-    def test_a_failing_brain_stops_after_max_tries(self):
-        self.inbox_session("efefefef-0008", "something", "something")
-        self.answer("nonsense")
-        for _ in range(sync.MAX_TRIES + 2):
-            sync.file_inbox(quiet=True)
-        self.assertEqual(len(self.calls), sync.MAX_TRIES)
-
-    def test_a_stop_hook_records_only_its_own_chat(self):
-        mine = self.write_session("a1a1a1a1-0009", [transcript_line("user", "2026-10-18T05:00:00Z", "mine")])
-        self.write_session("b2b2b2b2-0010", [transcript_line("user", "2026-10-18T05:00:00Z", "other")])
-        self.answer("unused")
-        stdin = io.StringIO(json.dumps({"transcript_path": str(mine), "hook_event_name": "Stop"}))
-        stdin.isatty = lambda: False
-        real_stdin, sys.stdin = sys.stdin, stdin
-        try:
-            self.assertEqual(run_cli("sync", "--quiet")[0], 0)
-        finally:
-            sys.stdin = real_stdin
-        self.assertEqual(list(sync.load_state()), [str(mine)])
-        self.assertEqual(self.calls, [], "flo sync never calls a model")
-
-    def test_cursor_hook_names_its_chat_by_conversation_id(self):
-        folder = cursor.PROJECTS / "Users-x" / "agent-transcripts" / "c0ffee"
+    def test_a_session_recorded_by_the_other_machine_is_never_rewritten(self):
+        theirs = make_repo()
+        record.set_root(self.repo, [self.repo, theirs])
+        folder = theirs / "workflows" / "20261018-theirs-aaaaaaaa"
         folder.mkdir(parents=True)
-        (folder / "c0ffee.jsonl").write_text("{}\n")
-        self.assertEqual(sync.hook_transcripts({"conversation_id": "c0ffee"}), [folder / "c0ffee.jsonl"])
-        self.assertIsNone(sync.hook_transcripts({"conversation_id": "missing"}))
+        (folder / record.SESSION_FILE).write_text(
+            "---\nsession: aaaaaaaa-1111\nstarted: 2026-10-18T10:00:00+07:00\n---\n\n"
+            "# theirs\n\n## Summary\n\nTheirs.\n\n## Transcript\n\n")
+        git(theirs, "add", "-A")
+        git(theirs, "commit", "-q", "-m", "recorded over there")
+        record.forget()
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "mine now")])
+        sync.sync(quiet=True)
+        self.assertIn("# theirs", (folder / record.SESSION_FILE).read_text())
+        self.assertEqual(git(theirs, "status", "--porcelain").strip(), "")
+
+    def test_an_old_layout_archive_stops_rather_than_duplicating_everything(self):
+        sync.save_state({"/x.jsonl": {"file": "workflows/a-chat-20261018/sessions/x.md",
+                                      "size": 1, "mtime": 1}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sync.sync(), 0)
+        self.assertIn("flo migrate", out.getvalue())
+
+    def test_a_stop_hook_records_only_its_own_session(self):
+        first = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "the first one")])
+        self.write_session("bbbbbbbb-2222", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "the second one")])
+        self.assertEqual(sync.sync(quiet=True, only=sync.hook_transcripts(
+            {"transcript_path": str(first)})), 1)
+        self.assertEqual(self.folders(), ["20261018-the-first-one-aaaaaaaa"])
+
+    def test_cursor_hook_names_its_transcript_by_conversation_id(self):
+        folder = cursor.PROJECTS / "Users-x" / "agent-transcripts" / "c9"
+        folder.mkdir(parents=True)
+        (folder / "c9.jsonl").write_text("")
+        self.assertEqual(sync.hook_transcripts({"conversation_id": "c9"}), [folder / "c9.jsonl"])
+        self.assertIsNone(sync.hook_transcripts({"conversation_id": "../etc"}))
         self.assertIsNone(sync.hook_transcripts({}))
 
-    def test_daily_summarises_then_files_then_restates(self):
-        path = self.write_session("c3c3c3c3-0011", [transcript_line("user", "2026-10-18T05:00:00Z", "hi")])
-        sync.sync(quiet=True)
-        self.age(path, 3600)
-        answers = iter(["Did a thing.\n\nTITLE: the thing", "c3c3c3c3 +the-thing"])
-        sync.call_model = lambda prompt, model: (self.calls.append(model), next(answers))[1]
-        self.assertEqual(run_cli("sync", "--daily", "--quiet")[0], 0)
-        self.assertEqual(self.calls, ["haiku", "opus"], "a one-entry chat needs no state of play")
-        chat = f"the-thing-{self.on('2026-10-18T05:00:00Z')}"
-        self.assertIn("· session · the thing", (record.chat_dir(chat) / "context.md").read_text())
 
-    def test_backfill_files_history_after_a_yes(self):
-        path = self.write_session("d4d4d4d4-0012", [transcript_line("user", "2026-09-01T05:00:00Z", "old")])
-        sync.sync(quiet=True)
-        self.age(path, sync.SUMMARY_MAX_AGE + 60)
-        self.answer("d4d4d4d4 +old-work")
-        code, out, _ = run_cli("sync", "--backfill", "--yes")
-        self.assertEqual(code, 0)
-        self.assertEqual([model for _, model in self.calls], ["opus"], "history is never summarised")
-        self.assertTrue((record.chat_dir(f"old-work-{self.on('2026-09-01T05:00:00Z')}")
-                         / "context.md").exists())
+class UiCommands(AgentRoots):
+    """What someone typed is the record; driving the harness is not. The archive held 90 `/clear`,
+    39 `/model` and three sessions that were nothing else."""
 
-    def test_an_inbox_transcript_with_no_source_is_adopted_and_filed(self):
-        """Claude Code prunes its transcripts and the other machine's never arrive, so the copy in
-        the repo is the only one. It must still be filable: that was the orphaned-inbox bug."""
-        path = self.inbox_session("fafafafa-0013", "why is the css not loading", "css not loading")
-        state_before = sync.load_state()
-        sync.save_state({})                       # a fresh machine: the repo arrived, the state did not
-        path.unlink()                             # and the agent pruned its own source
-        sync.sync(quiet=True)
-        state = sync.load_state()
-        self.assertEqual(len(state), 1)
-        key, entry = next(iter(state.items()))
-        self.assertTrue(key.startswith("recorded/"), key)
-        self.assertEqual(entry["title"], "why is the css not loading",
-                         "with the state gone, the title comes back from the transcript itself")
-        self.assertEqual(sync.home_of(entry), record.INBOX)
-        self.assertEqual(len(sync.inbox_waiting()), 1)
-        self.answer("fafafafa +dashboard-css-loading")
-        self.assertEqual(sync.file_inbox(quiet=True), 1)
-        chat = f"dashboard-css-loading-{self.on('2026-10-18T05:00:00Z')}"
-        moved = self.only_session(chat)
-        self.assertIn("why is the css not loading", moved.read_text())
-        self.assertIn(f"chat: {chat}", moved.read_text())
-        self.assertIn("· session · why is the css not loading",
-                      (record.chat_dir(chat) / "context.md").read_text())
-        self.assertEqual(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md")), [])
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-        self.assertIn(str(path), state_before)
+    def test_a_ui_command_is_not_a_prompt(self):
+        for name in ("clear", "model", "usage", "login", "mcp", "resume", "compact", "context"):
+            self.assertIsNone(claude.human_text(command_prompt(name)), name)
 
-    def test_adopting_is_idempotent(self):
-        self.inbox_session("fbfbfbfb-0014", "something", "something")
-        sync.sync(quiet=True)
-        before = sync.load_state()
-        sync.sync(quiet=True)
-        self.assertEqual(sync.load_state(), before, "a second sync must not adopt it again")
+    def test_a_skill_invocation_is_a_prompt(self):
+        self.assertEqual(claude.human_text(command_prompt("flo", "brief billing")), "/flo brief billing")
+        self.assertEqual(claude.human_text(command_prompt("code-review")), "/code-review")
 
-    def test_adopting_a_session_whose_source_is_still_here_reuses_its_key(self):
-        """Otherwise the next sync would read the live source, not recognise the session, and record
-        a second copy of it."""
-        path = self.inbox_session("fcfcfcfc-0015", "something", "something")
-        sync.save_state({})
-        sync.sync(quiet=True)
-        self.assertEqual(list(sync.load_state()), [str(path)])
-        self.assertEqual(len(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md"))), 1)
-        sync.sync(quiet=True)
-        self.assertEqual(len(list((record.chat_dir(record.INBOX) / "sessions").glob("*.md"))), 1)
+    def test_a_namespaced_ui_command_still_counts(self):
+        self.assertIsNone(claude.human_text(command_prompt("plugin:clear")))
 
-    def test_retarget_rewrites_the_header_without_touching_the_turns(self):
-        text = ("---\nagent: claude\nsession: abc\nticket: old-chat\n---\n\n# t\n\n"
-                "## Transcript\n\n### you · 2026-10-18 10:00\n\n> keep me\n")
-        out = sync.retarget(text, "new-chat-20261018", "PROJ-1")
-        self.assertIn("chat: new-chat-20261018", out)
-        self.assertIn("thread: PROJ-1", out)
-        self.assertNotIn("ticket:", out)
-        self.assertIn("> keep me", out)
-        self.assertIn('thread: "-"', sync.retarget(text, record.INBOX, None))
-        self.assertIn('chat: "-"', sync.retarget(text, record.INBOX, None))
+    def test_a_session_that_is_only_a_ui_command_is_not_recorded(self):
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", command_prompt("clear"))])
+        self.assertEqual(sync.sync(quiet=True), 0)
+        self.assertEqual(self.folders(), [])
 
-    def test_unsummarised_sessions_wait_for_their_summary(self):
-        self.write_session("eeeeeeee-0005", [transcript_line("user", "2026-10-18T05:00:00Z", "hi")])
+    def test_a_ui_command_inside_a_real_session_is_dropped_from_it(self):
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", command_prompt("model", "opus")),
+            transcript_line("user", "2026-10-18T03:00:01Z", "now the real question"),
+        ])
         sync.sync(quiet=True)
-        self.answer("eeeeeeee somewhere")
-        self.assertEqual(sync.file_inbox(quiet=True), 0)
-        self.assertEqual(self.calls, [])
+        text = self.only_session().read_text()
+        self.assertIn("now the real question", text)
+        self.assertNotIn("/model", text)
+        self.assertEqual(self.only_folder().name, "20261018-now-the-real-question-aaaaaaaa")
+
+    def test_the_other_agents_drop_bare_commands_too(self):
+        self.assertTrue(agents.bare_ui_command("/clear"))
+        self.assertTrue(agents.bare_ui_command("  /compact  "))
+        self.assertFalse(agents.bare_ui_command("/clear the cache please"))
+        self.assertFalse(agents.bare_ui_command("clear"))
+        self.assertIsNone(codex.human_text("/clear"))
+        self.assertEqual(codex.human_text("clear the cache"), "clear the cache")
+        self.assertIsNone(cursor.human_text("<user_query>/model</user_query>"))
+        self.assertEqual(cursor.human_text("<user_query>why slow?</user_query>"), "why slow?")
 
 
-class StateOfPlay(AgentRoots):
+# --- the index and the brief ------------------------------------------------------------------
+
+class Index(AgentRoots):
+    def record_sessions(self, *titles):
+        for index, (stamp, title) in enumerate(titles):
+            self.write_session(f"{index}{'a' * 7}-1111", [
+                transcript_line("user", stamp, title)])
+        sync.sync(quiet=True)
+
+    def test_the_index_is_one_line_per_session_newest_first(self):
+        self.record_sessions(("2026-10-18T03:00:00Z", "the older one"),
+                            ("2026-11-02T03:00:00Z", "the newer one"))
+        lines = [line for line in record.index_path().read_text().splitlines()
+                 if line.startswith("- ")]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("the newer one", lines[0])
+        self.assertIn("the older one", lines[1])
+        self.assertIn("2 session(s), newest first", record.index_path().read_text())
+
+    def test_the_index_is_derived_so_it_cannot_drift(self):
+        self.record_sessions(("2026-10-18T03:00:00Z", "the only one"))
+        record.index_path().write_text("# flo index\n\n- garbage someone typed\n")
+        record.forget()
+        record.write_index()
+        self.assertNotIn("garbage", record.index_path().read_text())
+        self.assertIn("the only one", record.index_path().read_text())
+
+    def test_an_index_line_names_the_folder_to_open(self):
+        self.record_sessions(("2026-10-18T03:00:00Z", "why does the POST fail?"))
+        line = record.index_line(self.only_folder())
+        self.assertIn(f"`{self.only_folder().name}`", line)
+        self.assertIn("2026-10-18", line)
+        self.assertIn("why does the POST fail?", line)
+
+    def test_the_summary_reaches_the_index(self):
+        self.record_sessions(("2026-10-18T03:00:00Z", "why does the POST fail?"))
+        path = self.only_session()
+        path.write_text(path.read_text().replace(sync.SUMMARY_PENDING,
+                                                 "It was a header mismatch."))
+        record.forget()
+        record.write_index()
+        self.assertIn("It was a header mismatch.", record.index_path().read_text())
+
+    def test_the_index_spans_every_read_root(self):
+        theirs = make_repo()
+        folder = theirs / "workflows" / "20261001-from-the-other-mac-99999999"
+        folder.mkdir(parents=True)
+        (folder / record.SESSION_FILE).write_text(
+            "---\nsession: 9\nstarted: 2026-10-01T10:00:00+07:00\n---\n\n"
+            "# From the other mac\n\n## Summary\n\nDone there.\n\n## Transcript\n\n")
+        record.write_index(theirs)
+        record.set_root(self.repo, [self.repo, theirs])
+        self.record_sessions(("2026-10-18T03:00:00Z", "from this mac"))
+        joined = "\n".join(record.index_lines())
+        self.assertIn("from this mac", joined)
+        self.assertIn("From the other mac", joined)
+
+
+class Brief(AgentRoots):
     def setUp(self):
         super().setUp()
-        self.real_call = sync.call_model
-        self.calls = []
-        sync.call_model = lambda prompt, model: (self.calls.append((prompt, model)),
-                                                 "- Root cause found.\n- Waiting on the vendor.")[1]
+        for index, (stamp, title) in enumerate([
+                ("2026-10-18T03:00:00Z", "PROJ-2041 invoice pdf exports"),
+                ("2026-10-20T03:00:00Z", "billing-portal css loading"),
+                ("2026-11-08T03:00:00Z", "wezterm config tuning")]):
+            self.write_session(f"{index}{'a' * 7}-1111", [transcript_line("user", stamp, title)])
+        sync.sync(quiet=True)
 
-    def tearDown(self):
-        sync.call_model = self.real_call
-        super().tearDown()
+    def test_a_term_searches_the_index(self):
+        out = record.brief("billing-portal")
+        self.assertIn("billing-portal css loading", out)
+        self.assertNotIn("wezterm", out)
+        self.assertIn("1 session(s) matching 'billing-portal'", out)
 
-    def chat_with(self, name, entries):
-        folder, _ = record.ensure_chat(name, "the brief")
-        context = folder / "context.md"
-        for i in range(entries):
-            context.write_text(record.add_entry(context.read_text(), "2026-11-08",
-                                                f"0{i}:00 AM · ask · entry {i}", "body"))
-        record.commit([context], "scaffold")
-        return context
+    def test_a_ticket_id_is_just_another_search_term(self):
+        """No ticket machinery: the id is in the title, so a substring match finds it."""
+        self.assertIn("invoice pdf exports", record.brief("PROJ-2041"))
+        self.assertIn("invoice pdf exports", record.brief("proj-2041"))
 
-    def test_only_chats_past_the_threshold_and_out_of_date_are_due(self):
-        self.chat_with("small-20261108", 1)
-        context = self.chat_with("big-20261108", 4)
-        self.assertEqual(sync.restate_due(), ["big-20261108"])
-        context.write_text(record.set_state_of_play(context.read_text(), "all current"))
-        self.assertEqual(sync.restate_due(), [], "a current block is not refreshed again")
-        context.write_text(record.add_entry(context.read_text(), "2026-11-09",
-                                            "10:00 AM · ask · newer", "body"))
-        self.assertEqual(sync.restate_due(), ["big-20261108"], "a new entry makes it stale")
+    def test_an_exact_folder_name_briefs_that_one_session(self):
+        name = next(p.name for p in record.session_dirs() if "wezterm" in p.name)
+        out = record.brief(name)
+        self.assertIn(f"flo session {name}", out)
+        self.assertIn("session.md", out)
+        self.assertIn("claude", out)
 
-    def test_restate_writes_the_block_and_commits_it(self):
-        self.chat_with("big-20261108", 4)
-        self.assertEqual(sync.restate(quiet=True), 1)
-        text = (record.chat_dir("big-20261108") / "context.md").read_text()
-        self.assertIn("## Where this stands", text)
-        self.assertIn("Waiting on the vendor", text)
-        self.assertEqual(record.state_of_play(text)[1], 5)
-        self.assertEqual(self.calls[0][1], "opus")
-        self.assertIn("The record of `big-20261108`", self.calls[0][0])
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-        self.assertEqual(sync.restate(quiet=True), 0)
+    def test_no_term_shows_what_is_recent(self):
+        out = record.brief(days=3650)
+        self.assertIn("3 session(s) from the last 3650 days", out)
+        self.assertLess(out.index("wezterm"), out.index("invoice"), "newest first")
 
-    def test_the_cap_holds(self):
-        for i in range(sync.RESTATE_PER_RUN + 3):
-            self.chat_with(f"chat-{i:02d}-20261108", 4)
-        self.assertEqual(len(sync.restate_due()), sync.RESTATE_PER_RUN)
+    def test_a_narrow_window_excludes_the_old_ones(self):
+        joined = "\n".join(record.recent(days=2)[0])
+        self.assertNotIn("invoice", joined)
+        self.assertNotIn("billing-portal", joined)
+        self.assertEqual(record.recent(days=0)[0], [])
 
+    def test_nothing_found_says_so_plainly(self):
+        out = record.brief("kubernetes")
+        self.assertIn("no session matching 'kubernetes'", out)
+        self.assertIn("That is a complete answer", out)
+
+    def test_a_brief_never_prints_the_index_whole(self):
+        """At 400 sessions the index is ~15k tokens, so a cap and a pointer, not the file."""
+        hits, more = record.search("2026", limit=2)   # every index line carries its date
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(more, 1)
+        self.assertIn("… 1 more, find them with", record.brief("2026", limit=2))
+
+    def test_the_brief_tells_the_agent_how_to_read(self):
+        for out in (record.brief("billing-portal"), record.brief()):
+            self.assertIn("Never read a session.md or INDEX.md in full", out)
+            self.assertIn("sed -n", out)
+
+
+# --- summaries --------------------------------------------------------------------------------
+
+class Summaries(AgentRoots):
+    def setUp(self):
+        super().setUp()
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "why does the POST return 409?")])
+        sync.sync(quiet=True)
+        self.answer = "It was a header mismatch.\n\n**Decisions**\n\n- pass it through\n\nTITLE: Header mismatch on POST"
+
+    def test_the_summary_prompt_asks_for_a_short_title(self):
+        self.assertIn("at most 7 words", sync.SUMMARY_PROMPT.format(
+            mark="", words=sync.TITLE_WORDS, transcript=""))
+
+    def test_split_trailer(self):
+        body, title = sync.split_trailer(self.answer, "TITLE", None)
+        self.assertEqual(title, "Header mismatch on POST")
+        self.assertNotIn("TITLE:", body)
+        self.assertEqual(sync.split_trailer("no trailer here", "TITLE", "fallback"),
+                         ("no trailer here", "fallback"))
+
+    def test_a_summary_lands_in_the_file_and_the_index_but_not_the_folder_name(self):
+        before = self.only_folder().name
+        with mocked_model(self.answer):
+            with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
+                self.assertEqual(sync.summarise(quiet=True), 1)
+        text = self.only_session().read_text()
+        self.assertIn("It was a header mismatch.", text)
+        self.assertIn("# Header mismatch on POST", text)
+        self.assertEqual(self.only_folder().name, before,
+                         "a folder that renamed itself would break every path already written down")
+        self.assertIn("Header mismatch on POST", record.index_path().read_text())
+
+    def test_a_summary_survives_a_rerender(self):
+        with mocked_model(self.answer):
+            with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
+                sync.summarise(quiet=True)
+        path = self.only_session()
+        path.write_text(path.read_text().replace("## Transcript", "## Transcript\n\nextra"))
+        sync.sync(quiet=True)
+        self.assertIn("It was a header mismatch.", self.only_session().read_text())
+
+    def test_replace_summary_leaves_the_turns_alone(self):
+        """Used when the source transcript is gone, so re-rendering is impossible."""
+        text = self.only_session().read_text()
+        out = sync.replace_summary(text, "A new summary.", "A new title")
+        self.assertIn("# A new title", out)
+        self.assertIn("A new summary.", out)
+        self.assertIn("### you · 2026-10-18 10:00", out)
+        self.assertEqual(out.count("## Summary"), 1)
+
+    def test_an_unsummarised_session_waits_rather_than_being_called_twice(self):
+        with mocked_model(None):
+            with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
+                self.assertEqual(sync.summarise(quiet=True), 0)
+                self.assertEqual(sync.summarise(quiet=True), 0)
+                self.assertEqual(sync.summarise(quiet=True), 0)
+                # Three failures is the cap; the fourth makes no call at all.
+                self.assertEqual(sync.summarise(quiet=True), 0)
+        tries = next(iter(sync.load_state().values())).get("summary_tries")
+        self.assertEqual(tries, sync.MAX_TRIES)
+
+    def test_a_fresh_session_is_left_to_settle(self):
+        with mocked_model(self.answer):
+            self.assertEqual(sync.summarise(quiet=True), 0)
+
+
+@contextlib.contextmanager
+def mocked_model(answer):
+    saved = sync.call_model
+    sync.call_model = lambda prompt, model: answer
+    try:
+        yield
+    finally:
+        sync.call_model = saved
+
+
+@contextlib.contextmanager
+def mocked_clock(offset):
+    """Moves time forward, so a session counts as finished without the test sleeping."""
+    saved = sync.time.time
+    sync.time.time = lambda: saved() + offset
+    try:
+        yield
+    finally:
+        sync.time.time = saved
+
+
+# --- the one-time conversion ------------------------------------------------------------------
 
 class Migration(AgentRoots):
-    def test_old_layout_moves_into_workflows(self):
-        path = self.write_session("ffffffff-7777", [
-            transcript_line("user", "2026-10-18T05:00:00Z", "PROJ-1 old chat")])
-        loose = self.write_session("99999999-8888", [
-            transcript_line("user", "2026-10-18T06:00:00Z", "unfiled old chat")])
-        old_ticketed = self.repo / "sessions" / "claude" / "2026-10" / "2026-10-18-ffffffff.md"
-        old_loose = self.repo / "sessions" / "claude" / "2026-10" / "2026-10-18-99999999.md"
-        journal = self.repo / "journal" / "2026-10-18.md"
-        for file in (old_ticketed, old_loose, journal):
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text("old\n")
-        context = record.chat_dir("PROJ-1") / "context.md"
-        context.write_text(record.add_entry(context.read_text(), "2026-10-18", "session · old",
-                                            f"`{old_ticketed.relative_to(self.repo)}`"))
-        record.commit([old_ticketed, old_loose, journal, context], "old layout")
-        sync.save_state({
-            str(path): {"file": str(old_ticketed.relative_to(self.repo)), "tickets": ["PROJ-1"],
-                        "size": path.stat().st_size, "mtime": path.stat().st_mtime},
-            str(loose): {"file": str(old_loose.relative_to(self.repo)), "journaled": True,
-                         "size": loose.stat().st_size, "mtime": loose.stat().st_mtime}})
-        sync.sync(quiet=True)
-        self.assertFalse((self.repo / "sessions").exists())
-        self.assertFalse((self.repo / "journal").exists())
-        moved = record.chat_dir("PROJ-1") / "sessions" / old_ticketed.name
-        self.assertEqual(moved.read_text(), "old\n")
-        self.assertIn(str(moved.relative_to(self.repo)), context.read_text())
-        self.assertTrue((record.chat_dir(record.INBOX) / "sessions" / old_loose.name).exists())
-        self.assertNotIn("journaled", sync.load_state()[str(loose)])
+    def old_chat(self, chat, sessions, thread=None):
+        """A chat folder in the old shape: context.md, sessions/, and maybe a thread link."""
+        folder = self.repo / "workflows" / chat
+        (folder / "sessions").mkdir(parents=True)
+        head = f"# {chat}\n\n"
+        if thread:
+            head += f"**Thread:** [{thread}](../_threads/{thread}.md)\n\n"
+        (folder / "context.md").write_text(head)
+        for name, stamp, title in sessions:
+            (folder / "sessions" / f"{stamp[:10]}-{name[:8]}.md").write_text(
+                f"---\nagent: claude\nsession: {name}\ncwd: /Users/x\nbranch: \"-\"\n"
+                f"chat: {chat}\nthread: {thread or '-'}\nstarted: {stamp}\nended: {stamp}\n"
+                f"source: /gone/{name}.jsonl\n---\n\n# {title}\n\n## Summary\n\n"
+                f"_Not summarised yet._\n\n## Transcript\n\n### you · 2026-10-18 10:00\n\n"
+                f"> {title}\n")
+        if thread:
+            index = self.repo / "workflows" / "_threads" / f"{thread}.md"
+            index.parent.mkdir(exist_ok=True)
+            index.write_text(f"# {thread}\n\n- [{chat}](../{chat}/context.md) — x\n")
+        return folder
+
+    def test_a_multi_session_folder_explodes_into_one_folder_each(self):
+        self.old_chat("billing-vendor-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "Jackson import missing"),
+            ("bbbbbbbb-2222", "2026-10-18T10:00:00+07:00", "Webapp react MR 1357"),
+        ], thread="PROJ-2041")
+        plan = migrate.plan(self.repo)
+        self.assertEqual(len(plan.sessions), 2)
+        self.assertEqual(sorted(move.folder for move in plan.sessions),
+                         ["20261013-jackson-import-missing-aaaaaaaa",
+                          "20261018-webapp-react-mr-1357-bbbbbbbb"])
+        migrate.apply(plan)
+        self.assertEqual(self.folders(), ["20261013-jackson-import-missing-aaaaaaaa",
+                                          "20261018-webapp-react-mr-1357-bbbbbbbb"])
+
+    def test_the_old_scaffolding_goes(self):
+        self.old_chat("a-chat-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")], thread="PROJ-1")
+        migrate.apply(migrate.plan(self.repo))
+        self.assertFalse((self.repo / "workflows" / "a-chat-20261013").exists())
+        self.assertFalse((self.repo / "workflows" / "_threads").exists())
+        self.assertTrue(record.index_path().is_file())
+
+    def test_the_inbox_is_placed_like_anything_else(self):
+        self.old_chat("_inbox", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "Something nobody routed")])
+        migrate.apply(migrate.plan(self.repo))
+        self.assertEqual(self.folders(), ["20261013-something-nobody-routed-aaaaaaaa"])
+        self.assertFalse((self.repo / "workflows" / "_inbox").exists())
+
+    def test_the_routing_keys_are_stripped_and_redaction_reapplied(self):
+        folder = self.old_chat("a-chat-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
+        leaky = folder / "sessions" / "2026-10-13-aaaaaaaa.md"
+        leaky.write_text(leaky.read_text() + '\n> export TOKEN="ghp_' + "a" * 36 + '"\n')
+        migrate.apply(migrate.plan(self.repo))
+        text = self.only_session().read_text()
+        self.assertNotIn("chat:", text.split("\n---\n")[0])
+        self.assertNotIn("thread:", text.split("\n---\n")[0])
+        self.assertNotIn("ghp_" + "a" * 36, text)
+        self.assertIn("[REDACTED:github-token]", text)
+
+    def test_a_session_that_was_only_a_ui_command_is_dropped(self):
+        folder = self.repo / "workflows" / "_inbox"
+        (folder / "sessions").mkdir(parents=True)
+        (folder / "sessions" / "2026-11-08-a65d742e.md").write_text(
+            "---\nagent: claude\nsession: a65d742e-1111\nstarted: 2026-11-08T10:00:00+07:00\n"
+            "source: /gone/x.jsonl\n---\n\n# /clear\n\n## Summary\n\n_Not summarised yet._\n\n"
+            "## Transcript\n\n### you · 2026-11-08 10:00\n\n> /clear\n")
+        plan = migrate.plan(self.repo)
+        self.assertEqual(plan.sessions, [])
+        self.assertEqual([p.name for p in plan.noise], ["2026-11-08-a65d742e.md"])
+        migrate.apply(plan)
+        self.assertEqual(self.folders(), [])
+
+    def test_a_ui_command_heading_is_replaced_by_the_first_real_prompt(self):
+        folder = self.repo / "workflows" / "_inbox"
+        (folder / "sessions").mkdir(parents=True)
+        (folder / "sessions" / "2026-11-08-bbbbbbbb.md").write_text(
+            "---\nagent: claude\nsession: bbbbbbbb-1111\nstarted: 2026-11-08T10:00:00+07:00\n"
+            "source: /gone/x.jsonl\n---\n\n# /clear\n\n## Summary\n\n_Not summarised yet._\n\n"
+            "## Transcript\n\n### you · 2026-11-08 10:00\n\n> /clear\n\n"
+            "### you · 2026-11-08 10:01\n\n> the actual question here\n")
+        migrate.apply(migrate.plan(self.repo))
+        self.assertEqual(self.folders(), ["20261108-the-actual-question-here-bbbbbbbb"])
+
+    def test_a_dry_run_changes_nothing(self):
+        self.old_chat("a-chat-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
+        plan = migrate.plan(self.repo)
+        self.assertEqual(len(plan.sessions), 1)
+        self.assertTrue((self.repo / "workflows" / "a-chat-20261013" / "context.md").exists())
+        self.assertEqual(self.folders(), [])
+
+    def test_it_is_one_commit(self):
+        self.old_chat("a-chat-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question"),
+            ("bbbbbbbb-2222", "2026-10-14T10:00:00+07:00", "Another question")])
+        before = len(git(self.repo, "log", "--oneline").splitlines())
+        migrate.apply(migrate.plan(self.repo))
+        after = git(self.repo, "log", "--oneline").splitlines()
+        self.assertEqual(len(after) - before, 1, after)
+        self.assertIn("flo migrate", after[0])
         self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
 
+    def test_the_sync_state_is_repointed_so_nothing_is_recorded_twice(self):
+        self.old_chat("a-chat-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
+        source = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-13T03:00:00Z", "A question")])
+        stat = source.stat()
+        sync.save_state({str(source): {
+            "file": "workflows/a-chat-20261013/sessions/2026-10-13-aaaaaaaa.md",
+            "folder": None, "size": stat.st_size, "mtime": stat.st_mtime}})
+        migrate.apply(migrate.plan(self.repo))
+        entry = sync.load_state()[str(source)]
+        self.assertEqual(entry["folder"], "20261013-a-question-aaaaaaaa")
+        self.assertFalse(sync.needs_migration(sync.load_state()))
+        self.assertEqual(sync.sync(quiet=True), 0, "already recorded: nothing to do")
+        self.assertEqual(len(self.folders()), 1)
 
-def run_cli(*args):
-    """(exit code, stdout, stderr) of `flo <args>`, run in-process."""
-    out, err = io.StringIO(), io.StringIO()
-    code = 0
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            cli.main(list(args))
-        except SystemExit as stop:
-            code = stop.code
-    return code, out.getvalue(), err.getvalue()
+    def test_an_already_flat_archive_is_a_no_op(self):
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
+        sync.sync(quiet=True)
+        plan = migrate.plan(self.repo)
+        self.assertEqual((plan.sessions, plan.removals), ([], []))
 
+    def test_two_transcripts_of_one_session_both_survive(self):
+        self.old_chat("one-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
+        self.old_chat("two-20261013", [
+            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
+        plan = migrate.plan(self.repo)
+        self.assertEqual(len(plan.sessions), 2)
+        self.assertEqual(len({move.folder for move in plan.sessions}), 2,
+                         "a collision must keep both rather than lose one")
+
+
+# --- concurrency ------------------------------------------------------------------------------
+
+class Concurrency(RepoTest):
+    def test_parallel_writers_lose_nothing(self):
+        workers = [multiprocessing.Process(target=touch_sessions, args=(self.repo, w, 6))
+                   for w in range(4)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+            self.assertEqual(worker.exitcode, 0)
+        record.forget()
+        self.assertEqual(len(record.session_dirs()), 24)
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
+        self.assertEqual(git(self.repo, "log", "--oneline").count("worker"), 24)
+
+    def test_commit_takes_only_its_own_paths(self):
+        mine, theirs = self.repo / "mine.txt", self.repo / "theirs.txt"
+        mine.write_text("a")
+        theirs.write_text("b")
+        git(self.repo, "add", "theirs.txt")
+        with record.locked():
+            record.commit([mine], "mine only")
+        self.assertEqual(git(self.repo, "show", "--name-only", "--format=", "HEAD").split(),
+                         ["mine.txt"])
+        self.assertIn("A  theirs.txt", git(self.repo, "status", "--porcelain"))
+
+    def test_a_second_holder_of_the_same_lock_is_refused(self):
+        with record.locked("repo", wait=True):
+            child = subprocess.run([sys.executable, "-c", (
+                "import sys; sys.path.insert(0, %r)\n"
+                "from flo import record\nrecord.set_root(%r, [%r])\n"
+                "try:\n    with record.locked('repo', wait=False): print('got it')\n"
+                "except BlockingIOError: print('refused')")
+                % (str(Path(__file__).parent.parent), str(self.repo), str(self.repo))],
+                capture_output=True, text=True)
+        self.assertEqual(child.stdout.strip(), "refused")
+
+
+# --- the other agents -------------------------------------------------------------------------
 
 class Cursor(AgentRoots):
     def write_chat(self, workspace, chat, records):
@@ -1004,28 +928,27 @@ class Cursor(AgentRoots):
         path = self.write_chat("Users-x", "c1", [
             {"role": "user", "message": {"content": [{"type": "text", "text":
                 "<timestamp>Sunday, Oct 18, 2026, 1:05 AM (UTC+7)</timestamp>\n"
-                "<user_query>\nexplore PROJ-2041 routes\n</user_query>"}]}},
+                "<user_query>\nexplore the export routes\n</user_query>"}]}},
             {"role": "assistant", "message": {"content": [
                 {"type": "text", "text": "Looking."},
                 {"type": "tool_use", "name": "Shell", "input": {"command": "ls"}}]}},
             {"type": "turn_ended", "status": "success"}])
         session = cursor.read_session(path)
-        self.assertEqual(session.prompts, ["explore PROJ-2041 routes"])
+        self.assertEqual(session.prompts, ["explore the export routes"])
         self.assertEqual(session.started, "2026-10-18T01:05:00+07:00")
         self.assertEqual([t.role for t in session.turns], ["you", "agent", "call"])
 
-    def test_cursor_chat_is_synced_and_routed(self):
+    def test_a_cursor_chat_gets_a_folder_like_any_other(self):
         self.write_chat("Users-x", "c2", [{"role": "user", "message": {"content": [{"type": "text",
-            "text": "<user_query>why does PROJ-9 fail</user_query>"}]}}])
+            "text": "<user_query>why does the export fail</user_query>"}]}}])
         sync.sync(quiet=True)
-        self.assertEqual(record.thread_members("PROJ-9"), record.thread_members("PROJ-9"))
-        members = record.thread_members("PROJ-9")
-        self.assertEqual(len(members), 1)
-        self.assertIn("cursor session", (record.chat_dir(members[0]) / "context.md").read_text())
+        folder = self.only_folder()
+        self.assertTrue(folder.name.endswith("-c2"), folder.name)
+        self.assertIn("agent: cursor", (folder / record.SESSION_FILE).read_text())
 
     def test_flo_own_cursor_runs_are_skipped(self):
         self.write_chat("Users-x", "c3", [{"role": "user", "message": {"content": [{"type": "text",
-            "text": f"<user_query>\n{runner.PROMPT_MARK}\nflo ticket PROJ-1</user_query>"}]}}])
+            "text": f"<user_query>\n{sync.PROMPT_MARK}\ndo the thing</user_query>"}]}}])
         self.assertEqual(sync.sync(quiet=True), 0)
 
     def test_decode_workspace_rebuilds_dots_and_dashes(self):
@@ -1035,299 +958,350 @@ class Cursor(AgentRoots):
         self.assertEqual(decoded, str(root / "Users" / "alice.smith" / "Documents" / "billing-portal"))
         self.assertEqual(cursor.decode_workspace("no-such-path", str(root)), f"{root}no/such/path")
 
-    def test_stream_lines_buffer_thinking_and_show_tool_results(self):
-        state = {}
-        self.assertEqual(cursor.stream_lines({"type": "thinking", "subtype": "delta", "text": "hm"}, state), [])
-        self.assertEqual(cursor.stream_lines({"type": "thinking", "subtype": "completed"}, state),
-                         [("think", "hm")])
-        started = cursor.stream_lines({"type": "tool_call", "subtype": "started", "tool_call": {
-            "readToolCall": {"args": {"path": "x"}}}}, state)
-        self.assertEqual(started[0][0], "call")
-        self.assertTrue(started[0][1].startswith("read\n"))
-        failed = cursor.stream_lines({"type": "tool_call", "subtype": "completed", "tool_call": {
-            "readToolCall": {"args": {}, "result": {"error": {"errorMessage": "File not found"}}}}}, state)
-        self.assertEqual(failed[0][0], "error")
-        self.assertIn("File not found", failed[0][1])
-
-    def test_read_only_and_write_commands(self):
-        read = cursor.run_command("p", False, None, None, ["/a", "/b"])
-        self.assertIn("ask", read)
-        self.assertNotIn("--force", read)
-        self.assertEqual(read.count("--add-dir"), 2)
-        self.assertIn("--force", cursor.run_command("p", True, "gpt-5", "sid", []))
-
 
 class Codex(AgentRoots):
-    def test_reads_rollout_format(self):
+    def test_reads_rollout_format_and_gets_its_own_folder(self):
         day = codex.SESSIONS / "2026" / "10" / "18"
         day.mkdir(parents=True)
         lines = [
             {"timestamp": "2026-10-18T03:00:00Z", "type": "session_meta", "payload": {
-                "id": "0199-aaaa", "cwd": "/Users/x/repo", "git": {"branch": "PROJ-42-fix"}}},
+                "id": "0199-aaaa", "cwd": "/Users/x/repo", "git": {"branch": "a-branch"}}},
             {"timestamp": "2026-10-18T03:00:01Z", "type": "response_item", "payload": {
                 "type": "message", "role": "user",
-                "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]}},
+                "content": [{"type": "input_text",
+                             "text": "<environment_context>x</environment_context>"}]}},
             {"timestamp": "2026-10-18T03:00:02Z", "type": "response_item", "payload": {
-                "type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix it"}]}},
+                "type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "fix the retry"}]}},
             {"timestamp": "2026-10-18T03:00:03Z", "type": "response_item", "payload": {
                 "type": "function_call", "name": "shell", "arguments": "{\"command\": [\"ls\"]}"}},
             {"timestamp": "2026-10-18T03:00:04Z", "type": "response_item", "payload": {
                 "type": "function_call_output", "output": "{\"output\": \"README.md\"}"}},
             {"timestamp": "2026-10-18T03:00:05Z", "type": "response_item", "payload": {
-                "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}},
+                "type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "done"}]}},
         ]
         (day / "rollout-2026-10-18T03-00-00-0199-aaaa.jsonl").write_text(
             "\n".join(json.dumps(line) for line in lines) + "\n")
         sync.sync(quiet=True)
         session = codex.read_session(next(day.glob("*.jsonl")))
-        self.assertEqual((session.session_id, session.branch), ("0199-aaaa", "PROJ-42-fix"))
+        self.assertEqual((session.session_id, session.branch), ("0199-aaaa", "a-branch"))
         self.assertEqual([t.role for t in session.turns], ["you", "call", "result", "agent"])
         self.assertEqual(session.turns[2].text, "README.md")
-        members = record.thread_members("PROJ-42")
-        self.assertEqual(len(members), 1)
-        self.assertIn("codex session", (record.chat_dir(members[0]) / "context.md").read_text())
+        self.assertEqual(self.only_folder().name, "20261018-fix-the-retry-0199aaaa")
+
+    def test_codex_is_capture_only(self):
+        self.assertFalse(getattr(codex, "RUNNABLE", True))
+        self.assertNotIn("codex", agents.runnable_names())
 
 
-class AgentChoice(RepoTest):
+# --- the command line -------------------------------------------------------------------------
+
+def run_cli(*args):
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cli.main(list(args))
+    except SystemExit as stop:
+        code = stop.code or 0
+    return out.getvalue(), err.getvalue(), code
+
+
+class Cli(AgentRoots):
+    def test_help_everywhere(self):
+        for args in ([], ["help"], ["--help"], ["brief", "--help"], ["sync", "-h"],
+                     ["config", "--help"], ["migrate", "--help"], ["redact", "--help"]):
+            out, _, code = run_cli(*args)
+            self.assertEqual(code, 0, args)
+            self.assertIn("usage:" if args and args[0] != "help" else "flo", out, args)
+
+    def test_every_command_in_the_help_exists(self):
+        named = set(re.findall(r"^  flo (\w+)", cli.HELP["flo"], re.M))
+        self.assertEqual(named - {"help"}, set(cli.COMMANDS))
+
+    def test_the_gone_commands_say_what_replaced_them(self):
+        for name in ("new", "thread", "related", "clip", "ask", "do"):
+            _, err, code = run_cli(name)
+            self.assertEqual(code, 1, name)
+            self.assertIn("is gone", err)
+
+    def test_an_unknown_command_suggests_a_search(self):
+        _, err, code = run_cli("billing-portal")
+        self.assertEqual(code, 1)
+        self.assertIn("flo brief billing-portal", err)
+
+    def test_brief_with_nothing_recorded_does_not_fail(self):
+        out, _, code = run_cli("brief")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing recorded", out)
+
+    def test_brief_hook_prints_nothing(self):
+        """BRAIN.md tells the agent to run `flo brief <term>`; the hook fired for 11 of 433
+        sessions, and in a flat archive its condition would never hold at all."""
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
+        sync.sync(quiet=True)
+        out, err, code = run_cli("brief", "--hook")
+        self.assertEqual((out, err, code), ("", "", 0))
+
+    def test_brief_takes_a_days_window(self):
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "an old question")])
+        sync.sync(quiet=True)
+        self.assertIn("an old question", run_cli("brief", "--days", "3650")[0])
+        self.assertIn("nothing recorded", run_cli("brief", "--days", "1")[0])
+        _, err, code = run_cli("brief", "--days", "soon")
+        self.assertEqual(code, 1)
+        self.assertIn("needs a number", err)
+
+    def test_unknown_flags_are_refused(self):
+        _, err, code = run_cli("brief", "--nope")
+        self.assertEqual(code, 1)
+        self.assertIn("unknown option", err)
+
+    def test_redact_check_reports_without_rewriting(self):
+        self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
+        sync.sync(quiet=True)
+        out, _, code = run_cli("redact", "--check")
+        self.assertEqual(code, 0)
+        self.assertIn("0 finding(s)", out)
+        path = self.only_session()
+        before = path.read_text()
+        path.write_text(before + '\npassword = "dS9wD1kPs4v"\n')
+        out, _, code = run_cli("redact", "--check")
+        self.assertEqual(code, 1, "a finding has to be a non-zero exit so a script can gate on it")
+        self.assertIn("secret", out)
+        self.assertIn('password = "dS9wD1kPs4v"', path.read_text(), "--check changes nothing")
+
+    def test_redact_needs_the_check_flag(self):
+        _, err, code = run_cli("redact")
+        self.assertEqual(code, 1)
+        self.assertIn("runs inside flo sync", err)
+
+    def test_migrate_on_a_flat_archive_says_there_is_nothing_to_do(self):
+        out, _, code = run_cli("migrate")
+        self.assertEqual(code, 0)
+        self.assertIn("already one folder per session", out)
+
+
+class Configuration(RepoTest):
     def tearDown(self):
         for name in config.ENVIRONMENT.values():
             os.environ.pop(name, None)
         super().tearDown()
 
-    def run_capturing(self, *args):
-        """Runs `flo <args>` with the agent call replaced, returning (agent, model) it would use."""
-        seen = {}
-
-        def fake(agent, prompt, cwd, write, add_dirs, trace, model, on_answer, assets):
-            seen.update(agent=agent.NAME, model=model, dirs=add_dirs)
-            return "answer\nSUMMARY: fine", None
-
-        real = runner.run_until_answered
-        runner.run_until_answered = fake
-        try:
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                cli.main(list(args))
-        finally:
-            runner.run_until_answered = real
-        self.dirs = seen["dirs"]
-        return seen["agent"], seen["model"]
-
-    def test_defaults_flags_and_switching(self):
-        record.ensure_chat("DEMO-1")
-        self.assertEqual(self.run_capturing("DEMO-1", "q"), ("claude", "sonnet"))
-        self.assertEqual(self.run_capturing("-m", "opus", "DEMO-1", "q"), ("claude", "opus"))
-        self.assertEqual(self.run_capturing("-a", "cursor", "DEMO-1", "q"), ("cursor", None),
-                         "switching agent for one run does not carry a claude model name over")
-        self.assertEqual(self.run_capturing("-a", "cursor", "-m", "gpt-5", "DEMO-1", "q"), ("cursor", "gpt-5"))
-        os.environ["FLO_AGENT"] = "cursor"
-        self.assertEqual(self.run_capturing("DEMO-1", "q"), ("cursor", None))
-
-    def test_the_call_can_reach_the_code_repo_and_every_data_root(self):
-        record.ensure_chat("DEMO-1")
-        self.run_capturing("DEMO-1", "q")
-        self.assertIn(str(record.ROOT), self.dirs)
-        for root in record.DATA_ROOTS:
-            self.assertIn(str(root), self.dirs)
-
-    def test_codex_is_capture_only(self):
-        code, _, err = run_cli("config", "agent", "codex")
-        self.assertEqual(code, 1)
-        self.assertIn("recorded", err)
-        code, _, err = run_cli("-a", "nope", "DEMO-1", "q")
-        self.assertIn("unknown agent", err)
-
-
-class Cli(RepoTest):
-
-    def test_help_everywhere(self):
-        for args in (["help"], ["--help"], ["new", "--help"], ["brief", "-h"], ["help", "sync"],
-                     ["help", "thread"], ["help", "related"]):
-            code, out, _ = run_cli(*args)
-            self.assertEqual(code, 0)
-            self.assertIn("usage", out)
-            self.assertIn("flo", out)
-
-    def test_new_rejects_flags_and_scaffolds(self):
-        code, _, err = run_cli("new", "--bogus")
-        self.assertEqual(code, 1)
-        self.assertIn("unknown option", err)
-        self.assertFalse(record.chat_dir("--bogus").exists())
-        code, out, _ = run_cli("new", "DEMO-2", "fix the thing")
-        self.assertEqual(code, 0)
-        self.assertEqual(out.strip(), str(record.chat_dir("DEMO-2")))
-        self.assertIn("flo new DEMO-2", git(self.repo, "log", "--oneline"))
-
-    def test_retired_verbs_point_at_the_one_command(self):
-        code, _, err = run_cli("ask", "x")
-        self.assertEqual(code, 1)
-        self.assertIn('flo "<question>"', err)
-
-    def test_run_outside_a_chat_says_how_to_fix_it(self):
-        os.chdir(tempfile.mkdtemp())
-        code, _, err = run_cli("what is this")
-        self.assertEqual(code, 1)
-        self.assertIn("nothing named here", err)
-
-    def test_brief_hook_is_silent_outside_a_chat(self):
-        os.chdir(tempfile.mkdtemp())
-        sys.stdin = io.StringIO("{}")
-        try:
-            code, out, _ = run_cli("brief", "--hook")
-        finally:
-            sys.stdin = sys.__stdin__
-        self.assertEqual((code, out), (0, ""))
-
-    def test_brief_hook_injects_inside_a_chat(self):
-        folder, _ = record.ensure_chat("DEMO-3", "the brief")
-        sys.stdin = io.StringIO(json.dumps({"cwd": str(folder)}))
-        try:
-            _, out, _ = run_cli("brief", "--hook")
-        finally:
-            sys.stdin = sys.__stdin__
-        self.assertIn("the brief", json.loads(out)["hookSpecificOutput"]["additionalContext"])
-
-
-class Names(RepoTest):
-    def test_first_word_is_a_name_only_when_it_looks_like_one(self):
-        record.ensure_chat("scratchpad")
-        self.assertTrue(cli.looks_like_name("billing-portal-migration-create-invoice-pdf-export"))
-        self.assertTrue(cli.looks_like_name("PROJ-2041"))
-        self.assertTrue(cli.looks_like_name("v2_spike"))
-        self.assertTrue(cli.looks_like_name("scratchpad"), "an existing plain-word chat counts")
-        self.assertFalse(cli.looks_like_name("why"), "a plain word starts a question")
-        self.assertFalse(cli.looks_like_name("what is non-sticky?"), "a quoted question is text")
-        self.assertFalse(cli.looks_like_name("../escape"))
-        self.assertFalse(cli.looks_like_name("sync"))
-        self.assertFalse(cli.looks_like_name("thread"))
-
-    def test_new_accepts_any_name_and_refuses_bad_ones(self):
-        code, out, _ = run_cli("new", "billing-portal-migration", "start here")
-        self.assertEqual(code, 0)
-        self.assertTrue((record.chat_dir("billing-portal-migration") / "context.md").exists())
-        for bad in ("../escape", "sync", "has space", "_inbox", "_threads"):
-            code, _, err = run_cli("new", bad)
-            self.assertEqual(code, 1, bad)
-
-    def test_a_bare_ticket_id_opens_a_minted_folder_in_its_thread(self):
-        name, thread = cli.chat_for_run("PROJ-9999")
-        self.assertEqual(thread, "PROJ-9999")
-        self.assertTrue(name.startswith("proj-9999-"))
-        record.ensure_chat(name, thread=thread)
-        record.refresh_threads([thread])
-        self.assertEqual(cli.chat_for_run("PROJ-9999"), (name, "PROJ-9999"),
-                         "a second run continues the thread's newest chat")
-
-    def test_a_name_the_user_types_is_used_as_typed(self):
-        self.assertEqual(cli.chat_for_run("my-spike"), ("my-spike", None))
-
-
-class Config(RepoTest):
-    def tearDown(self):
-        os.environ.pop("FLO_MODEL", None)
-        super().tearDown()
-
-    def test_precedence_flag_env_file_default(self):
-        self.assertEqual(config.get("model"), "sonnet")
+    def test_precedence_env_file_default(self):
         self.assertEqual(config.get("summary_model"), "haiku")
-        with contextlib.redirect_stdout(io.StringIO()):
-            cli.main(["config", "model", "opus"])
-        self.assertEqual(config.get("model"), "opus")
-        self.assertIn('model = "opus"', (self.repo / "config.toml").read_text())
-        self.assertIn("flo config: model = opus", git(self.repo, "log", "--oneline"))
-        os.environ["FLO_MODEL"] = "haiku"
-        self.assertEqual(config.get("model"), "haiku")
-        self.assertEqual(config.get("model", "sonnet"), "sonnet", "the -m flag wins over everything")
+        (self.repo / "config.toml").write_text('summary_model = "sonnet"\n')
+        self.assertEqual(config.get("summary_model"), "sonnet")
+        (self.repo / "config.local.toml").write_text('summary_model = "opus"\n')
+        self.assertEqual(config.get("summary_model"), "opus")
+        os.environ["FLO_SUMMARY_MODEL"] = "haiku"
+        self.assertEqual(config.lookup("summary_model"), ("haiku", "FLO_SUMMARY_MODEL"))
 
-    def test_config_shows_sources_and_rejects_unknown_keys(self):
-        code, out, _ = run_cli("config")
-        self.assertIn("agent = claude   (default)", out)
-        self.assertIn("model = sonnet   (claude default)", out)
-        self.assertIn(f"data = {self.repo}", out)
-        code, _, err = run_cli("config", "colour", "blue")
-        self.assertEqual(code, 1)
+    def test_config_shows_every_key_with_its_source(self):
+        out, _, code = run_cli("config")
+        self.assertEqual(code, 0)
+        for key in config.ALL_KEYS:
+            self.assertIn(f"{key} = ", out)
+        self.assertIn("read = ", out)
+        self.assertIn("write = ", out)
 
-    def test_data_is_machine_local_and_never_committed(self):
-        """Which data repo a machine writes to is a property of the machine: the office Mac writes
-        to flo-work and this one to flo-personal, so a committed value would fight between them."""
+    def test_read_and_write_are_machine_local_and_never_committed(self):
         other = make_repo()
-        with contextlib.redirect_stdout(io.StringIO()):
-            cli.main(["config", "data", str(other)])
-        local = self.repo / "config.local.toml"
-        self.assertIn(f'data = "{other}"', local.read_text())
-        self.assertFalse((self.repo / "config.toml").exists(), "data must not reach config.toml")
-        self.assertEqual(git(self.repo, "log", "--oneline").count("flo config"), 0)
-        self.assertIn("config.local.toml", (self.repo / ".gitignore").read_text())
+        run_cli("config", "write", str(other))
+        self.assertIn(f'write = "{other}"', (self.repo / "config.local.toml").read_text())
         self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "",
-                         "the local file is ignored, so it leaves the tree clean")
-        self.assertEqual(record.resolve_data_roots(self.repo), [other])
-        self.assertEqual(config.lookup("data")[1], "config.local.toml")
+                         "config.local.toml is gitignored, so nothing should be dirty")
+        self.assertNotIn("config.local", git(self.repo, "log", "--name-only", "--format="))
 
-    def test_several_roots_and_clearing_them(self):
-        first, second = make_repo(), make_repo()
-        with contextlib.redirect_stdout(io.StringIO()):
-            cli.main(["config", "data", f"{first}{os.pathsep}{second}"])
-        self.assertEqual(record.resolve_data_roots(self.repo), [first, second])
-        _, out, _ = run_cli("config", "data")
-        self.assertEqual(out.strip(), f"{self.repo}")      # the live roots of this process
-        with contextlib.redirect_stdout(io.StringIO()):
-            cli.main(["config", "data", ""])
-        self.assertFalse((self.repo / "config.local.toml").exists())
-        self.assertEqual(record.resolve_data_roots(self.repo), [self.repo])
+    def test_read_takes_several_roots(self):
+        a, b = make_repo(), make_repo()
+        run_cli("config", "read", f"{a}{os.pathsep}{b}")
+        text = (self.repo / "config.local.toml").read_text()
+        self.assertIn(f'read = ["{a}", "{b}"]', text)
 
-    def test_a_bad_data_path_is_refused(self):
-        code, _, err = run_cli("config", "data", "/no/such/place")
+    def test_writing_a_local_key_drops_the_legacy_data_key(self):
+        """Leaving it would mean the file said two different things about where workflows/ live."""
+        other = make_repo()
+        (self.repo / "config.local.toml").write_text(f'data = "{self.repo}"\n')
+        run_cli("config", "write", str(other))
+        text = (self.repo / "config.local.toml").read_text()
+        self.assertNotIn("data =", text)
+        self.assertIn("write =", text)
+
+    def test_two_write_roots_are_refused_at_the_command_line(self):
+        a, b = make_repo(), make_repo()
+        _, err, code = run_cli("config", "write", f"{a}{os.pathsep}{b}")
+        self.assertEqual(code, 1)
+        self.assertIn("write takes one path", err)
+
+    def test_a_bad_path_is_refused(self):
+        _, err, code = run_cli("config", "write", "/nope/not/here")
         self.assertEqual(code, 1)
         self.assertIn("no such directory", err)
 
     def test_committed_and_local_settings_coexist(self):
         other = make_repo()
-        with contextlib.redirect_stdout(io.StringIO()):
-            cli.main(["config", "data", str(other)])
-            cli.main(["config", "model", "opus"])
-        self.assertIn(f'data = "{other}"', (self.repo / "config.local.toml").read_text())
-        committed = (self.repo / "config.toml").read_text()
-        self.assertIn('model = "opus"', committed)
-        self.assertNotIn("data", committed)
-        self.assertEqual(config.get("model"), "opus")
-        self.assertEqual(record.resolve_data_roots(self.repo), [other])
+        run_cli("config", "summary_model", "sonnet")
+        run_cli("config", "write", str(other))
+        self.assertIn("summary_model", (self.repo / "config.toml").read_text())
+        self.assertIn("write", (self.repo / "config.local.toml").read_text())
+        self.assertNotIn("write", (self.repo / "config.toml").read_text())
 
-    def test_a_committed_data_default_still_works_but_local_wins(self):
-        committed, local = make_repo(), make_repo()
-        (self.repo / "config.toml").write_text(f'data = "{committed}"\n')
-        self.assertEqual(record.resolve_data_roots(self.repo), [committed])
-        (self.repo / "config.local.toml").write_text(f'data = "{local}"\n')
-        self.assertEqual(record.resolve_data_roots(self.repo), [local])
-        os.environ["FLO_DATA"] = str(committed)
-        self.assertEqual(record.resolve_data_roots(self.repo), [committed], "the env wins over both")
+    def test_an_unknown_key_is_refused(self):
+        _, err, code = run_cli("config", "nonsense", "x")
+        self.assertEqual(code, 1)
+        self.assertIn("keys:", err)
+
+    def test_a_configuration_error_stops_before_any_command_runs(self):
+        record.ROOT_ERROR = "write takes one path, got 2."
+        _, err, code = run_cli("brief")
+        self.assertEqual(code, 1)
+        self.assertIn("write takes one path", err)
 
 
-class Display(unittest.TestCase):
-    def test_stream_lines_roles_and_full_arguments(self):
-        state = {}
-        lines = claude.stream_lines({"type": "assistant", "message": {"content": [
-            {"type": "thinking", "thinking": "hmm"},
-            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "x" * 300}}]}}, state)
-        self.assertEqual(lines[0], ("think", "hmm"))
-        self.assertIn("x" * 300, lines[1][1])
-        result = claude.stream_lines({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "t1", "content": "boom", "is_error": True}]}}, state)
-        self.assertEqual(result[0][0], "error")
-        self.assertTrue(result[0][1].startswith("Bash"))
+# --- redaction --------------------------------------------------------------------------------
 
-    def test_split_trailer(self):
-        self.assertEqual(runner.split_trailer("body\nSUMMARY: found it", "SUMMARY", "fb"), ("body", "found it"))
-        self.assertEqual(runner.split_trailer("body only", "SUMMARY", "fb"), ("body only", "fb"))
+class Redaction(unittest.TestCase):
+    """What must disappear, and — just as important — what must survive."""
 
-    def test_trace_gets_full_text_even_when_terminal_clips(self):
-        terminal.VERBOSE = False
-        try:
-            trace = io.StringIO()
-            with contextlib.redirect_stderr(io.StringIO()) as echo:
-                terminal.log_line("\n".join(f"line {i}" for i in range(200)), trace, role="agent")
-            self.assertIn("line 199", trace.getvalue())
-            self.assertIn("FLO_VERBOSE=0", echo.getvalue())
-        finally:
-            terminal.VERBOSE = True
+    def assertScrubbed(self, text, keep=()):
+        out = redact.scrub(text)
+        self.assertIn("[REDACTED:", out, f"not redacted: {text!r}")
+        for fragment in keep:
+            self.assertIn(fragment, out)
+        return out
+
+    def assertKept(self, text):
+        self.assertEqual(redact.scrub(text), text, f"wrongly redacted: {text!r}")
+
+    def test_provider_tokens_go(self):
+        for secret in ("ghp_" + "a" * 36, "glpat-" + "x" * 20, "sk-ant-" + "y" * 24,
+                       "AKIAIOSFODNN7EXAMPLE", "xoxb-123456789012-abcdefghij",
+                       "AIza" + "B" * 35,
+                       "glsa_" + "z" * 24):
+            self.assertScrubbed(f"token is {secret} here")
+
+    def test_authorization_headers_keep_their_scheme(self):
+        out = self.assertScrubbed("Authorization: Basic c3ZjX3J1bm5lcjpzb3h3eXhldmVwbA==",
+                                  keep=["Authorization:", "Basic"])
+        self.assertNotIn("c3ZjX3J1bm5lcjp", out)
+        self.assertScrubbed("--header 'Authorization: Bearer abcdefghij0123456789KLMNOP'",
+                            keep=["Bearer"])
+
+    def test_jwt_and_totp_and_url_password(self):
+        self.assertScrubbed("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.ZmFrZS1zaWduYXR1cmU")
+        self.assertScrubbed("otpauth://totp/Acme:a%40b?secret=CPKD2B73JJQJBQIKRWZNLZ6MU6TZRZBW"
+                            "&issuer=Acme", keep=["otpauth://", "issuer=Acme"])
+        self.assertScrubbed("amqp://guest:s3kr3tvalue@broker:5672", keep=["amqp://", "@broker"])
+
+    def test_private_key_block_needs_real_material(self):
+        self.assertScrubbed("-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBg" * 10
+                            + "\n-----END PRIVATE KEY-----")
+        # Java that only names the markers in order to strip them is code, not a key.
+        self.assertKept('privatePem.replace("-----BEGIN PRIVATE KEY-----", "")\n'
+                        '          .replace("-----END PRIVATE KEY-----", "");')
+
+    def test_quoted_literals_go_but_references_survive(self):
+        self.assertScrubbed('password = "iGOuSB5Z2a"')
+        self.assertScrubbed("client_secret: 'F1qHbiYmfhH1NLwyzbdnaAmse7f'")
+        self.assertScrubbed("DB_PASSWORD=tgahsv2gcmtmo6")
+        for code in ('password = System.getenv("DB_PASS")',
+                     "api_key: client.api_key",
+                     "apiKey = useQuery(options)",
+                     "password = Rails.configuration.x.export_api",
+                     "api_key: PropTypes.string"):
+            self.assertKept(code)
+
+    def test_placeholders_survive(self):
+        for placeholder in ("--password=$DOCKER_PASS",
+                            "token = '{{ vault_token }}'",
+                            'api_key = "your-api-key-here"',
+                            "password=placeholder",
+                            "glsa_your_new_token_here",
+                            # Spring interpolation, with and without a default — these are the
+                            # single most common thing in the config files transcripts quote.
+                            "client.billing-portal.password=${BILLING_PORTAL_PASSWORD:}",
+                            "password=${REDIS_PASSWORD:-}",
+                            'apiKey = "fake-server-key"',
+                            "export-service.auth-token=sample-auth-token"):
+            self.assertKept(placeholder)
+
+    def test_real_looking_values_still_go(self):
+        self.assertScrubbed("VENDOR_API_KEY=64f8ccff718d83a46fe299647d4fd66f")
+        self.assertScrubbed("password: 'Password@123'")
+
+    def test_any_identifier_ending_in_a_secret_word_counts(self):
+        # Found the hard way: the first pass listed spellings by hand and so walked straight past
+        # `gauth_key` and `svc_token` sitting unquoted in YAML.
+        self.assertScrubbed("  gauth_key: uxtyiilmk9eo9ko6")
+        self.assertScrubbed("  svc_token: TOKEN-a5954087-b3aa-b486-2a12-12378829d214")
+        self.assertScrubbed("service_key: 64f8ccff718d83a46fe299647d4fd66f")
+        # …without the bare-word `key` branch eating ordinary nouns.
+        self.assertKept("monkey: something_long_here")
+
+    def test_secret_word_anywhere_in_the_identifier(self):
+        self.assertScrubbed("SVC_TOKEN_DEV=TOKEN-a5954087-b3aa-b486-2a12-12378829d214")
+
+    def test_denylist_catches_values_no_pattern_can_see(self):
+        # The case that forced this: a chat *about* a leak quotes the credential as bare prose, so
+        # nothing in the surrounding text marks it as a secret.
+        folder = Path(tempfile.mkdtemp())
+        listing = folder / "literals.txt"
+        listing.write_text("# a comment\nD62CjIVnrRHcES8nAD0V\n\nCPKD2B73JJQJBQIKRWZNLZ6MU6TZRZBW\n")
+        denylist = redact.literals(listing)
+        self.assertEqual(len(denylist), 2)
+        out = redact.scrub("3. `Acme:D62CjIVnrRHcES8nAD0V` — basic auth, staging",
+                           denylist=denylist)
+        self.assertNotIn("D62CjIVnrRHcES8nAD0V", out)
+        self.assertIn("[REDACTED:known]", out)
+        self.assertEqual(redact.scrub(out, denylist=denylist), out)
+
+    def test_missing_denylist_is_not_an_error(self):
+        self.assertEqual(redact.literals(Path("/nonexistent/literals.txt")), ())
+
+    def test_code_references_on_the_right_hand_side_survive(self):
+        for code in ("api_key: client.api_key",
+                     "api_key: @current_user&.api_key",
+                     "api_key: PropTypes.string",
+                     "password = Rails.configuration.x.export_api",
+                     "secret = process.env"):
+            self.assertKept(code)
+
+    def test_scrub_is_idempotent(self):
+        once = redact.scrub('password = "iGOuSB5Z2a"\nAuthorization: Bearer ' + "a" * 32)
+        self.assertEqual(redact.scrub(once), once)
+
+    def test_findings_reports_line_numbers_without_rewriting(self):
+        # Empty denylist, so the result does not depend on what this machine has collected.
+        text = "clean line\n" * 4 + 'password = "dS9wD1kPs4v"\n'
+        self.assertEqual([kind for kind, _ in redact.findings(text, denylist=())], ["secret"])
+        self.assertEqual([line for _, line in redact.findings(text, denylist=())], [5])
+
+    def test_render_scrubs_and_keeps_the_turn_index_honest(self):
+        session = agents.Session(
+            agent="claude", session_id="s1", source=Path("/tmp/s1.jsonl"), cwd="/tmp",
+            turns=[agents.Turn(role="you", timestamp="2026-11-08T10:00:00+07:00",
+                               text='export TOKEN="ghp_' + "a" * 36 + '"')])
+        out = sync.render(session, "A summary.")
+        self.assertNotIn("ghp_" + "a" * 36, out)
+        self.assertIn("[REDACTED:github-token]", out)
+        for first, last in re.findall(r"^\| (\d+)–(\d+) \|", out, re.M):
+            self.assertLessEqual(int(last), len(out.split("\n")))
+
+    def test_a_title_is_scrubbed_because_it_becomes_a_folder_name(self):
+        """session_title() falls back to the first prompt, which is raw text off a terminal."""
+        session = agents.Session(
+            agent="claude", session_id="aaaaaaaa-1111", source=Path("/tmp/s.jsonl"),
+            turns=[agents.Turn(role="you", timestamp="2026-11-08T10:00:00+07:00",
+                               text='export GITHUB_TOKEN="ghp_' + "a" * 36 + '"')])
+        title = sync.session_title(session)
+        self.assertNotIn("ghp_" + "a" * 36, title)
+        name = record.folder_name(title, sync.local_time(session.started), session.session_id)
+        self.assertNotIn("ghp_" + "a" * 36, name)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ when it was written, so check the first synced Codex session after installing it
 import json
 from pathlib import Path
 
-from . import Session, Turn
+from . import Session, Turn, bare_ui_command
 
 NAME = "codex"
 RUNNABLE = False
@@ -22,11 +22,12 @@ def owns(path):
 
 
 def human_text(text):
-    """Codex sends AGENTS.md and environment context as user messages too; skip those."""
+    """Codex sends AGENTS.md and environment context as user messages too; skip those, and skip its
+    own UI commands, which drive the harness rather than the work."""
     text = text.strip()
     if not text or text.startswith("<") or text.startswith("# AGENTS.md instructions"):
         return None
-    return text
+    return None if bare_ui_command(text) else text
 
 
 def pretty(arguments):

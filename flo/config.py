@@ -1,15 +1,21 @@
 """flo's settings, in config.toml at the code repo's root: committed, so every machine shares them.
 
-Each value is, first match wins: a flag on the run (-a, -m), the environment, `config.local.toml`,
-`config.toml`, then the default. Model defaults depend on the agent: Claude gets sonnet, haiku and
-opus; any other agent uses its own default model unless one is set, since model names are not
-portable between agents.
+Each value is, first match wins: the environment, `config.local.toml`, `config.toml`, then the
+default. Model defaults depend on the agent: Claude gets haiku for summaries; any other agent uses
+its own default model unless one is set, since model names are not portable between agents.
 
-`data` is the exception twice over. It is not a model, and it is **machine-local**: it says where
-workflows/ live, and the office Mac writes to flo-work while the personal one writes to
-flo-personal, so a committed value would fight between them. It lives in `config.local.toml`, which
-is gitignored and never committed. record.py reads it directly, because the roots have to resolve
+`read` and `write` are the exceptions. They are not models, and they are **machine-local**: they say
+where workflows/ live, and the office Mac records into flo-work while the personal one records into
+flo-personal, so a committed value would fight between them. They live in `config.local.toml`, which
+is gitignored and never committed. record.py reads them directly, because the roots have to resolve
 before anything else can import.
+
+    read  = ["~/Documents/flo-personal", "~/Documents/flo-work"]
+    write = "~/Documents/flo-personal"
+
+`read` is an ordered list and every lookup spans all of it. `write` is exactly one path, and is
+always readable whether or not it is listed. The older `data = "a:b"` key still works and means what
+it always did — read all, write the first.
 """
 import os
 import tomllib
@@ -17,10 +23,10 @@ import tomllib
 from . import record
 
 KEYS = ("agent", "model", "summary_model", "brain_model")   # committed in config.toml
-LOCAL_KEYS = ("data",)                                      # config.local.toml, never committed
+LOCAL_KEYS = ("read", "write")                              # config.local.toml, never committed
 ALL_KEYS = KEYS + LOCAL_KEYS
 ENVIRONMENT = {"agent": "FLO_AGENT", "model": "FLO_MODEL", "summary_model": "FLO_SUMMARY_MODEL",
-               "brain_model": "FLO_BRAIN_MODEL", "data": "FLO_DATA"}
+               "brain_model": "FLO_BRAIN_MODEL"}
 DEFAULT_AGENT = "claude"
 MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku", "brain_model": "opus"}}
 
@@ -37,13 +43,10 @@ def read(where):
         return {}
 
 
-def stored():
-    values = {**read(path()), **read(path(local=True))}
-    return {key: str(values[key]) for key in ALL_KEYS if values.get(key)}
-
-
 def lookup(key, override=None):
     """(value, where it came from). The value is None when the agent's own default applies."""
+    if key in LOCAL_KEYS:
+        return roots(key)
     if override:
         return override, "flag"
     env = os.environ.get(ENVIRONMENT[key], "").strip()
@@ -55,11 +58,23 @@ def lookup(key, override=None):
             return str(value), path(local).name
     if key == "agent":
         return DEFAULT_AGENT, "default"
-    if key in LOCAL_KEYS:
-        return None, "default"
     agent = get("agent")
     value = MODEL_DEFAULTS.get(agent, {}).get(key)
     return value, f"{agent} default" if value else f"{agent}'s own default"
+
+
+def roots(key):
+    """(value, source) for `read` or `write`, taken from the roots record.py actually resolved, so
+    what `flo config` prints is what flo will use rather than what the file says."""
+    value = (os.pathsep.join(str(root) for root in record.READ_ROOTS) if key == "read"
+             else str(record.WRITE))
+    if os.environ.get("FLO_DATA", "").strip():
+        return value, "FLO_DATA"
+    for local in (True, False):
+        stored = read(path(local))
+        if key in stored or "data" in stored:
+            return value, path(local).name
+    return value, "default (the code repo)"
 
 
 def get(key, override=None):
@@ -68,14 +83,28 @@ def get(key, override=None):
 
 def set_value(key, value):
     """Writes one setting. An empty value removes it. A committed key is committed; a machine-local
-    one is not, so two machines never disagree over which data repo this one writes to."""
+    one is not, so two machines never disagree over which data repo this one records into.
+
+    Writing either local key rewrites both, and drops the older `data` key: leaving it behind would
+    mean the file said two different things about where workflows/ live."""
     if key not in ALL_KEYS:
         raise KeyError(key)
     local = key in LOCAL_KEYS
-    target, keys = path(local), (LOCAL_KEYS if local else KEYS)
+    target = path(local)
     with record.locked():
         values = {**read(target), key: value}
-        text = "".join(f'{name} = "{values[name]}"\n' for name in keys if values.get(name))
+        if local:
+            values.pop("data", None)
+            lines = []
+            for name in LOCAL_KEYS:
+                entries = record.as_paths(values.get(name))
+                if not entries:
+                    continue
+                lines.append(f"read = [{', '.join(chr(34) + str(p) + chr(34) for p in entries)}]"
+                             if name == "read" else f'write = "{entries[0]}"')
+            text = "".join(line + "\n" for line in lines)
+        else:
+            text = "".join(f'{name} = "{values[name]}"\n' for name in KEYS if values.get(name))
         if local and not text:
             target.unlink(missing_ok=True)
         else:

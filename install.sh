@@ -52,43 +52,34 @@ open(path, "w").write(text)
 PY
 }
 
-# A script cannot cd its parent shell, so `flo new` needs a function to cd into the path it prints.
+# A symlink is the whole installation: `flo` on PATH works in any shell, including one whose rc file
+# nix builds read-only. There used to be a flo() shell function here too, whose only job was to cd
+# into the folder `flo new` printed; `flo new` is gone, so the function is removed rather than left
+# shadowing the binary.
 RCFILE="${FLO_RCFILE:-$HOME/.zshrc}"
-FLO_FUNCTION="flo() {
-  if [ \"\$1\" = \"new\" ] && [ \"\$2\" != \"--help\" ] && [ \"\$2\" != \"-h\" ]; then
-    local out
-    out=\$(\"$FLO\" \"\$@\") || return 1
-    echo \"\$out\"
-    [ -d \"\$out\" ] && cd \"\$out\"
-  else
-    \"$FLO\" \"\$@\"
-  fi
-}"
-# `flo` on PATH works in any shell, including one whose rc file nix builds read-only. The
-# function, where the rc file is writable, adds the cd after `flo new` on top of it.
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$FLO" "$HOME/.local/bin/flo"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) echo "ok    flo linked into ~/.local/bin" ;;
   *) echo "warn  flo linked into ~/.local/bin, which is not on PATH; add it to your shell config" ;;
 esac
-if [ ! -e "$RCFILE" ] || [ -w "$RCFILE" ]; then
-  replace_block "$RCFILE" "flo cli" "$FLO_FUNCTION"
-  echo "ok    flo() shell function in $RCFILE (open a new shell to use it)"
-else
-  echo "skip  $RCFILE is read-only (home-manager?), so no flo() function: after 'flo new', cd into"
-  echo "      the path it prints, or run: cd \"\$(flo new <NAME>)\""
+if [ -e "$RCFILE" ] && [ -w "$RCFILE" ] && grep -q "flo cli" "$RCFILE"; then
+  replace_block "$RCFILE" "flo cli" "# (the flo() function is no longer needed; flo is on PATH)"
+  echo "ok    removed the old flo() function from $RCFILE"
 fi
 
-# Every Claude session reads BRAIN.md, so it knows to run `flo brief` when a ticket is in play.
+# Every Claude session reads BRAIN.md, so it knows to run `flo brief` when something is named.
 replace_block "$HOME/.claude/CLAUDE.md" "flo brain" "@$REPO/BRAIN.md"
 echo "ok    BRAIN.md imported from ~/.claude/CLAUDE.md"
 
-# --- Claude Code hooks ----------------------------------------------------------------------------
-# Stop: record the session (no cwd guard, chats happen anywhere). SessionStart: inject the brief
-# when the session starts inside a ticket folder or on a ticket branch. Any earlier flo hook is
-# replaced, recognised by `Documents/flo/bin/` in its command (older ones spelled the repo
-# `"$HOME"/Documents/flo`, so the absolute path alone misses them).
+# --- Claude Code hook -----------------------------------------------------------------------------
+# Stop: record the session (no cwd guard, chats happen anywhere). There is deliberately no
+# SessionStart hook: BRAIN.md is loaded into every session and tells the agent to run
+# `flo brief <term>` when something is named, which is where every real use of it came from. The old
+# hook only fired when the cwd sat inside a chat folder or the branch carried a ticket id -- 11 of
+# 433 sessions -- so this removes it as well as not installing it.
+# Any earlier flo hook is replaced, recognised by `Documents/flo/bin/` in its command (older ones
+# spelled the repo `"$HOME"/Documents/flo`, so the absolute path alone misses them).
 python3 - "$HOME/.claude/settings.json" "$REPO" "$FLO" <<'PY'
 import json, os, sys
 path, repo, flo = sys.argv[1:]
@@ -97,11 +88,13 @@ hooks = settings.setdefault("hooks", {})
 for event in ("Stop", "SessionStart"):
     hooks[event] = [group for group in hooks.get(event, [])
                     if not any("Documents/flo/bin/" in h.get("command", "") for h in group.get("hooks", []))]
-hooks["Stop"].append({"hooks": [{"type": "command", "command": f"{flo} sync --quiet", "timeout": 30}]})
-hooks["SessionStart"].append({"hooks": [{"type": "command", "command": f"{flo} brief --hook", "timeout": 10}]})
+    if not hooks[event]:
+        hooks.pop(event)
+hooks.setdefault("Stop", []).append(
+    {"hooks": [{"type": "command", "command": f"{flo} sync --quiet", "timeout": 30}]})
 json.dump(settings, open(path, "w"), indent=2)
 PY
-echo "ok    Claude hooks: Stop -> flo sync, SessionStart -> flo brief"
+echo "ok    Claude hook: Stop -> flo sync (no SessionStart hook; BRAIN.md carries recall)"
 
 # Cursor: a user-level stop hook in ~/.cursor/hooks.json (schema version 1), so a Cursor chat is
 # recorded the moment it ends. Other hooks in the file are kept.
@@ -131,9 +124,9 @@ else
 fi
 
 # --- LaunchAgent: the daily pass at 09:00 ------------------------------------------------------------
-# Catches chats no hook recorded (Codex has none), summarises the last days' chats and files the
-# inbox, once a day so model calls stay few. launchd runs a missed time on wake. The PATH carries
-# the agent CLIs (claude, cursor-agent) the model calls run through.
+# Catches sessions no hook recorded (Codex has none) and summarises the last days' sessions, once a
+# day so model calls stay few. launchd runs a missed time on wake. The PATH carries the agent CLIs
+# (claude, cursor-agent) the summary call runs through.
 PLIST="$HOME/Library/LaunchAgents/com.flo.sync.plist"
 AGENT_PATH="$HOME/.local/bin"
 for cli in claude cursor-agent codex; do
@@ -161,23 +154,24 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "ok    LaunchAgent com.flo.sync (flo sync --daily at 09:00, log in .flo/launchd.log)"
 
 # --- data roots and the first sync -------------------------------------------------------------
-# Code and data are separate repos: this clone is the code, and workflows/ live wherever the `data`
-# key in config.toml (or FLO_DATA) points. Unset, flo keeps everything in this one repo.
+# Code and data are separate repos: this clone is the code, and workflows/ live wherever `read` and
+# `write` in config.local.toml (or FLO_DATA) point. Unset, flo keeps everything in this one repo.
 echo
-echo "Data roots (workflows/ live here; the first one is written to):"
+echo "Data roots (workflows/ live here):"
 missing=0
 while IFS= read -r root; do
   [ -z "$root" ] && continue
-  if [ -d "$root" ]; then echo "  ok      $root"; else echo "  MISSING $root"; missing=1; fi
+  if [ -d "$root" ]; then echo "  read    $root"; else echo "  MISSING $root"; missing=1; fi
 done <<EOF
-$("$FLO" config data | tr ':' '\n')
+$("$FLO" config read | tr ':' '\n')
 EOF
-[ "$missing" -eq 0 ] || echo "  fix with: flo config data <path>[:<path>]  (per machine, not committed)"
+echo "  write   $("$FLO" config write)"
+[ "$missing" -eq 0 ] || echo "  fix with: flo config read <path>[:<path>] / flo config write <path>"
 
-# Records every chat already here, without model calls. Filing them is `flo sync --backfill`, which
-# says what it would cost and asks first.
+# Records every session already here. No model calls: summaries are the daily pass's job.
 echo
-"$FLO" sync
-echo "next  run 'flo sync --backfill' once to file the chats already on this machine"
+"$FLO" sync --backfill
 echo
-echo "Done. Restart Claude Code and Cursor so they pick up the hooks. Then just work: 'flo help' any time."
+echo "Done. Restart Claude Code and Cursor so they pick up the hook. Then just work:"
+echo "  flo brief <term>    what was recorded about it"
+echo "  flo help            everything else"

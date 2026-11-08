@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from . import Session, Turn
+from . import Session, Turn, bare_ui_command
 
 NAME = "cursor"
 BINARY = "cursor-agent"
@@ -75,12 +75,16 @@ def prompt_time(text):
 
 
 def human_text(text):
-    """The <user_query> part of a prompt, or None for a message that is only harness context."""
+    """The <user_query> part of a prompt, or None for a message that is only harness context or one
+    of Cursor's own UI commands."""
     query = QUERY_TAG.search(text)
     if query:
-        return query.group(1).strip() or None
-    text = TIMESTAMP_TAG.sub("", text).strip()
-    return None if not text or text.startswith("<") else text
+        text = query.group(1).strip()
+    else:
+        text = TIMESTAMP_TAG.sub("", text).strip()
+        if text.startswith("<"):
+            return None
+    return None if not text or bare_ui_command(text) else text
 
 
 def read_session(path):
