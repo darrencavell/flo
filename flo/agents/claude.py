@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 
-from . import Session, Turn
+from . import Session, Turn, is_ui_command
 
 NAME = "claude"
 BINARY = "claude"
@@ -29,13 +29,18 @@ def owns(path):
 
 
 def human_text(text):
-    """What the human typed, or None for harness noise. A slash command comes back as `/name args`."""
+    """What the human typed, or None for harness noise. A skill invocation comes back as
+    `/name args`; one of Claude Code's own UI commands comes back as None, since driving the harness
+    is not something the session was about."""
     text = text.strip()
     if not text:
         return None
     command = COMMAND_TAGS.search(text)
     if command:
-        return f"/{command.group(1).lstrip('/')} {command.group(2) or ''}".strip()
+        name = command.group(1).lstrip("/").strip()
+        if is_ui_command(name):
+            return None
+        return f"/{name} {command.group(2) or ''}".strip()
     if text.startswith("<") or "system-reminder" in text[:200]:
         return None
     if text.startswith(("(Re-invocation of ", "Base directory for this skill:")):

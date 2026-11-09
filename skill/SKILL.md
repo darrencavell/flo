@@ -1,51 +1,59 @@
 ---
 name: flo
-description: Chat memory and workflow for this machine, shared by Claude Code, Cursor and Codex. Use whenever the user says /flo, names a ticket id like PROJ-1234, asks to start/open/resume a piece of work, asks what was done or decided before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
+description: Chat memory for this machine, shared by Claude Code, Cursor and Codex. Use whenever the user says /flo, asks what was done or decided before, asks to resume or open a piece of work, names a ticket id, repo or topic that may have come up before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
 ---
 
 # flo
 
-**flo is a CLI.** `~/Documents/flo/bin/flo` does the file surgery, the `claude -p` calls and the
-commits. Run it. `flo help` lists everything with examples. Reasons for each rule are in
+**flo is a CLI.** `~/Documents/flo/bin/flo` does the file surgery, the model call and the commits.
+Run it. `flo help` lists everything with examples. Reasons for each rule are in
 `~/Documents/flo/DESIGN.md`; read it only when a rule seems arbitrary.
 
 ```
-flo [-a <agent>] [-m <model>] [<NAME>] ["<anything>"]   read-only answer; plan + y/N + changes
-flo new <NAME> ["<brief>"]      scaffold a chat (optional: flo <NAME> creates it too)
-flo brief [<NAME>]              the chat's index, or a thread's list of chats
-flo thread <CHAT> [<THREAD>]    show, set or clear (-) the thread a chat belongs to
-flo related <CHAT> <OTHER>...   cross-reference chats, both ways
-flo config [<key> <value>]      settings: agent (claude|cursor), model, summary_model, brain_model, data
-flo sync [--daily|--backfill]   record a chat (hooks); daily pass (launchd); onboarding backfill
-flo clip                        clipboard image into assets/, prints a reference
+flo brief [<TERM>]              what was recorded about it; no term: the last two weeks
+flo sync [--daily|--backfill]   record a session (hooks); daily pass (launchd); onboarding
+flo config [<key> <value>]      settings: agent (claude|cursor), model, summary_model, read, write
+flo redact --check [<PATH>]     report credentials in the archive, changing nothing
+flo migrate [--apply]           one-time conversion from the old one-folder-per-chat layout
 ```
 
-## Chats and threads
+## One session, one folder
 
-**One chat, one folder**, named `<slug>-<YYYYMMDD>`. Folders group by link, not by nesting: a chat
-names its **thread**, and flo derives `workflows/_threads/<thread>.md` from them on every sync. A
-thread is a ticket id (`PROJ-1234`) or a slug for work that keeps coming back
-(`security-audit-findings`).
+`workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`. The date sorts it, the slug comes from the
+session's own title, the id makes it unique. **Nothing groups folders and nothing is routed** —
+there is no thread, no inbox, and no ticket-id rule. A ticket id is a detail inside a transcript,
+not a way to organise one.
 
-`flo brief <NAME>` takes either. On a thread it prints the chat list with one-line summaries, so
-the cost stays flat however many chats it accrues; on a chat it prints that chat.
+`workflows/INDEX.md` is one line per session — date, folder, title, summary — regenerated from the
+folders on every sync.
 
-Code and data are separate repos. `~/Documents/flo` is the code; `flo config` prints where
-`workflows/` live. Reads span every data root, writes go to the first.
+Code and data are separate repos. `~/Documents/flo` is the code; `flo config` prints the data roots.
+Reads span every root in `read`; everything is recorded into the single `write` root.
 
-## Resuming
+## Finding what was said before
 
-Run `flo brief <NAME>` first. Its index is complete: open one older entry with
-`sed -n 'A,Bp' context.md`, or one session by the path its entry gives — each transcript has a
-`## Turns` table of line ranges at the top, so read one turn with `sed -n`. Never read
-`context.md` or a transcript in full, and never traverse `trees/`.
+```
+flo brief <TERM>
+```
+
+`<TERM>` matches as a case-insensitive substring of the whole index line, so a ticket id
+(`PROJ-1234`), a repo name (`billing-portal`) or one word of a title all work. A term that is
+exactly a folder name briefs that one session instead.
+
+You get back index lines, each naming a folder. Open only the ones that look relevant: each holds a
+`session.md` whose `## Turns` table lists line ranges, so read one turn with
+`sed -n '<first>,<last>p' <the file>`.
+
+If nothing matches, that is a complete answer — nothing about it was recorded. Say so and carry on.
 
 ## Invariants
 
-1. **`context.md` belongs to flo and the user.** Never edit it by hand; flo appends entries. Use
-   `flo thread` and `flo related` rather than writing the header links yourself.
-2. **`workflows/_threads/` is derived.** Every sync regenerates it; edits there are lost.
-3. **Sessions are recorded automatically** by the Stop hook. Do not write into `sessions/` or
-   `workflows/_inbox/`, and do not tell the user to change where they start a chat.
-4. **Private remotes only.** The data repos hold raw transcripts, credentials and PII included.
-5. **Stop rather than guess.** Every change needs a human yes.
+1. **Never read `session.md` or `INDEX.md` in full.** A transcript runs to hundreds of thousands of
+   tokens; the index is ~15k at 400 sessions. Search the index, then read one turn by its range.
+2. **`INDEX.md` is derived.** Every sync regenerates it; edits there are lost.
+3. **Sessions are recorded automatically** by the Stop hook. Never write into `workflows/` by hand,
+   and do not tell the user to change where they start a chat — capture is passive by design.
+4. **Private remotes only.** The data repos hold raw transcripts; redaction catches credentials, not
+   names or PII.
+5. **`flo migrate` is a hard cutover.** It renames every folder in a repo. Dry-run it first, and
+   never run `--apply` without the user saying yes.

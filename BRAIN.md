@@ -1,31 +1,33 @@
 # flo: shared memory across agents
 
-flo records every agent session into the chat it belongs to and keeps one record per chat
-(`workflows/<chat>/context.md`). Code lives in `~/Documents/flo`; the chats themselves live in
-whichever data repo this machine is configured for — `flo config` prints the paths. Sessions are
-copied in automatically; you never write them.
+flo records every agent session (Claude Code, Cursor, Codex) into a folder of its own. Code lives in
+`~/Documents/flo`; the records live in whichever data repo this machine is configured for —
+`flo config` prints the paths. Sessions are copied in automatically; you never write them.
 
-**One chat, one folder.** A folder is named `<slug>-<YYYYMMDD>`. Folders about the same piece of
-work name the same **thread** — a ticket id such as `PROJ-1234`, or a slug such as
-`security-audit-findings`.
+**One session, one folder**, at `workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`. Nothing groups
+folders and nothing is routed. `workflows/INDEX.md` is one line per session, regenerated on every
+sync.
 
-**When a piece of work is in play** (a ticket id in the request, a branch carrying one, or a cwd
-under a `workflows/<chat>` folder), run this before anything else:
+**When a piece of work is in play** — a name, a repo, a ticket id, a topic the user says has come up
+before — find what was already said about it before anything else:
 
 ```
-~/Documents/flo/bin/flo brief <NAME>
+~/Documents/flo/bin/flo brief <TERM>
 ```
 
-`<NAME>` is a thread or a single chat; flo works out which. On a thread it prints the list of chats
-with a one-line summary each — open the one that looks relevant, then brief that. On a chat it
-prints the chat's index and either its rolling "where this stands" block or its newest entries.
+`<TERM>` is matched as a case-insensitive substring of the whole index line, so a ticket id
+(`PROJ-1234`), a repo name (`billing-portal`), or one word of a title all work. With no term it
+prints the last two weeks. If a term is exactly a folder name, it briefs that one session.
 
-That index is complete. Open one older entry by its line range (`sed -n 'A,Bp' context.md`), or one
-session transcript by the path its entry gives. Every transcript carries a `## Turns` table of line
-ranges at the top, so read one turn with `sed -n` rather than reading the file — they run to
-hundreds of thousands of tokens. Never read `context.md` or a transcript in full.
+What comes back is a list of index lines, each naming a folder. Open only the ones that look
+relevant. Each holds a `session.md` whose `## Turns` table lists line ranges — read one turn with
+`sed -n '<first>,<last>p' <the file>`.
 
-If the brief says there is no record yet, carry on: the first chat about it creates one.
+**Never read `session.md` or `INDEX.md` in full.** A transcript runs to hundreds of thousands of
+tokens, and the index is ~15k. Search the index, then read one turn.
 
-Do not edit `context.md` by hand, and do not write into `sessions/` or `workflows/_threads/`
-(derived, overwritten on every sync): flo owns them.
+If a brief finds nothing, that is a complete answer: nothing about it was recorded. Carry on — this
+session becomes the first, and flo records it when it ends.
+
+Do not edit `INDEX.md` (derived, overwritten on every sync) or write into `workflows/` by hand: flo
+owns them.
