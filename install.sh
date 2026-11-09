@@ -155,8 +155,14 @@ echo "ok    LaunchAgent com.flo.sync (flo sync --daily at 09:00, log in .flo/lau
 
 # --- data roots and the first sync -------------------------------------------------------------
 # Code and data are separate repos: this clone is the code, and workflows/ live wherever `read` and
-# `write` in config.local.toml (or FLO_DATA) point. Unset, flo keeps everything in this one repo.
+# `write` in config.local.toml (or FLO_DATA) point.
+#
+# config.local.toml is gitignored, so a fresh clone of the code has no data root and `write` falls
+# back to this repo -- flo's original single-repo shape. On a split install that is an accident, and
+# backfilling into it would drop every transcript on the machine into the code clone. So the
+# backfill only runs once a data root outside this repo is set.
 echo
+WRITE_ROOT="$("$FLO" config write)"
 echo "Data roots (workflows/ live here):"
 missing=0
 while IFS= read -r root; do
@@ -165,12 +171,24 @@ while IFS= read -r root; do
 done <<EOF
 $("$FLO" config read | tr ':' '\n')
 EOF
-echo "  write   $("$FLO" config write)"
+echo "  write   $WRITE_ROOT"
 [ "$missing" -eq 0 ] || echo "  fix with: flo config read <path>[:<path>] / flo config write <path>"
 
-# Records every session already here. No model calls: summaries are the daily pass's job.
 echo
-"$FLO" sync --backfill
+if [ "$WRITE_ROOT" = "$REPO" ]; then
+  echo "note  No data root is configured, so flo would record into the code repo itself."
+  echo "      Nothing has been recorded. Point it at a data repo first:"
+  echo
+  echo "        git clone git@github.com:$(id -un)/flo-personal.git ~/Documents/flo-personal"
+  echo "        flo config write ~/Documents/flo-personal"
+  echo "        flo config read  ~/Documents/flo-personal"
+  echo "        flo sync --backfill"
+  echo
+  echo "      (Add the other machine's repo to \`read\` to search it without writing to it.)"
+else
+  # Records every session already here. No model calls: summaries are the daily pass's job.
+  "$FLO" sync --backfill
+fi
 echo
 echo "Done. Restart Claude Code and Cursor so they pick up the hook. Then just work:"
 echo "  flo brief <term>    what was recorded about it"

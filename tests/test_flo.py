@@ -228,6 +228,22 @@ class Roots(unittest.TestCase):
     def test_nothing_configured_keeps_everything_in_the_code_repo(self):
         self.assertEqual(record.resolve_roots(self.code), ([self.code], self.code))
 
+    def test_recording_into_the_code_repo_says_so(self):
+        """config.local.toml is gitignored, so a fresh clone of the code has no data root and
+        silently records transcripts into the code clone. That has to be visible."""
+        record.set_root(self.code, [self.code])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sync.sync()
+        self.assertIn("no data root", out.getvalue())
+        self.assertIn(str(self.code), out.getvalue())
+
+    def test_a_configured_root_says_nothing_about_it(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sync.sync()
+        self.assertNotIn("no data root", out.getvalue())
+
     def test_commit_splits_paths_between_the_repos_that_own_them(self):
         folder, _ = record.ensure_session_dir("20261108-fresh-eeeeeeee")
         (folder / record.SESSION_FILE).write_text("# fresh\n")

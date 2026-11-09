@@ -37,7 +37,13 @@ flo config write ~/Documents/flo-personal
 `read` is an ordered list and every lookup spans all of it — that is how a machine searches the
 other machine's archive without ever writing to it. `write` is **one** path, the root this machine
 records into, and is always readable whether or not it is listed. `FLO_DATA` overrides both for one
-shell. Unset, flo keeps everything in the code repo, its original single-repo shape.
+shell.
+
+**Set these before the first sync on a new machine.** `config.local.toml` is gitignored, so a fresh
+clone of the code has no data root, and `write` falls back to the code repo itself — flo's original
+single-repo shape, which on a split install just means transcripts land in the wrong clone. The code
+repo gitignores `workflows/` so they can never be committed there, `flo sync` says plainly when it
+is recording into the code repo, and `install.sh` skips the backfill until a real root is set.
 
 These are the only settings **not** committed: they live in `config.local.toml`, which is gitignored,
 because which data repo a machine records into is a property of the machine. Everything else in

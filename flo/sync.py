@@ -396,8 +396,15 @@ def sync(quiet=False, only=None):
             record.commit([*changed_paths, *([index] if index else [])],
                           f"flo sync: {synced} session(s)", removed=removed_paths)
         save_state(state)
-    if synced and not quiet:
-        print(f"flo sync: {synced} session(s) recorded")
+    if not quiet:
+        if synced:
+            print(f"flo sync: {synced} session(s) recorded")
+        if record.WRITE == record.ROOT:
+            # The unconfigured fallback. Harmless on a deliberate single-repo install, an accident
+            # on a split one: config.local.toml is gitignored, so a fresh clone of the code has no
+            # data root and records transcripts into the code clone itself.
+            print(f"flo sync: recording into the code repo ({record.ROOT}), because no data root "
+                  f"is configured. Set one with: flo config write <path>")
     return synced
 
 
