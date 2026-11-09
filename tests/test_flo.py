@@ -462,13 +462,48 @@ class Sync(AgentRoots):
         self.assertIn("# theirs", (folder / record.SESSION_FILE).read_text())
         self.assertEqual(git(theirs, "status", "--porcelain").strip(), "")
 
-    def test_an_old_layout_archive_stops_rather_than_duplicating_everything(self):
-        sync.save_state({"/x.jsonl": {"file": "workflows/a-chat-20261018/sessions/x.md",
-                                      "size": 1, "mtime": 1}})
+    def test_a_state_left_over_from_a_migration_done_elsewhere_self_heals(self):
+        """`.flo/` is gitignored, so the office Mac pulls the migration but keeps a state full of
+        old paths. Without this it would be stuck: sync refuses, and migrate has nothing to do."""
+        source = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
+        sync.sync(quiet=True)
+        folder = self.only_folder().name
+        stat = source.stat()
+        sync.save_state({str(source): {
+            "file": "workflows/a-chat-20261018/sessions/2026-10-18-aaaaaaaa.md",
+            "size": stat.st_size, "mtime": stat.st_mtime, "summarised_mtime": stat.st_mtime}})
+        self.assertFalse(sync.needs_migration(sync.load_state()),
+                         "a path that no longer exists is a stale state, not an old archive")
+        self.assertEqual(sync.sync(quiet=True), 0, "nothing to record: the session is already here")
+        entry = sync.load_state()[str(source)]
+        self.assertEqual(entry["folder"], folder)
+        self.assertEqual(entry["file"], f"workflows/{folder}/session.md")
+        self.assertEqual(self.folders(), [folder], "and no second copy of it")
+
+    def test_an_unmatchable_stale_entry_is_recorded_again(self):
+        source = self.write_session("bbbbbbbb-2222", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
+        stat = source.stat()
+        sync.save_state({str(source): {
+            "file": "workflows/gone-20261018/sessions/2026-10-18-ffffffff.md",
+            "size": stat.st_size, "mtime": stat.st_mtime}})
+        self.assertEqual(sync.sync(quiet=True), 1)
+        self.assertEqual(self.folders(), ["20261018-a-question-bbbbbbbb"])
+
+    def test_an_archive_that_really_is_un_migrated_still_stops(self):
+        folder = self.repo / "workflows" / "a-chat-20261018" / "sessions"
+        folder.mkdir(parents=True)
+        (folder / "2026-10-18-aaaaaaaa.md").write_text("---\nsession: aaaaaaaa-1111\n---\n\n# x\n")
+        sync.save_state({"/x.jsonl": {
+            "file": "workflows/a-chat-20261018/sessions/2026-10-18-aaaaaaaa.md",
+            "size": 1, "mtime": 1}})
+        self.assertTrue(sync.needs_migration(sync.load_state()))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(sync.sync(), 0)
         self.assertIn("flo migrate", out.getvalue())
+        self.assertEqual(self.folders(), [], "and nothing was recorded a second time")
 
     def test_a_stop_hook_records_only_its_own_session(self):
         first = self.write_session("aaaaaaaa-1111", [
