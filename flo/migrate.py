@@ -44,6 +44,7 @@ class Plan:
     removals: list = field(default_factory=list)      # context.md, _threads/, empty old folders
     unreadable: list = field(default_factory=list)    # files that are not sessions at all
     noise: list = field(default_factory=list)         # sessions that were only a UI command
+    folders: list = field(default_factory=list)       # the old chat folders, to remove when emptied
 
 
 OLD_SESSION_DIRS = ("sessions",)
@@ -111,6 +112,7 @@ def plan(root=None):
     if not workflows.is_dir():
         return found
     for folder in old_chat_dirs(workflows):
+        found.folders.append(folder)
         for old in transcripts_in(folder):
             session = sync.recorded_session(old)
             if not session:
@@ -201,7 +203,11 @@ def apply(found):
                 path.unlink()
                 removed.append(path)
         # The old chat folders are now empty of files: drop the directory trees they leave behind.
-        for folder in list(old_chat_dirs(found.root / "workflows")):
+        # These come from the plan rather than from a second scan, because a folder is recognised as
+        # old by holding a `context.md` or a `sessions/` — and those are exactly what was just
+        # deleted. Rescanning left 6 empty shells behind in flo-work, each an old `flo "..."` folder
+        # that had a context.md and logs/ but never a session.
+        for folder in found.folders:
             if folder.is_dir() and not any(path.is_file() for path in folder.rglob("*")):
                 shutil.rmtree(folder)
         record.forget()

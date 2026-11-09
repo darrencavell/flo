@@ -780,6 +780,19 @@ class Migration(AgentRoots):
         self.assertFalse((self.repo / "workflows" / "_threads").exists())
         self.assertTrue(record.index_path().is_file())
 
+    def test_a_chat_folder_that_never_held_a_session_still_goes(self):
+        """An old `flo "..."` folder has a context.md and logs/ but no sessions/. Recognising old
+        folders by those markers *after* deleting them left 6 empty shells behind in flo-work."""
+        folder = self.repo / "workflows" / "a-change-20260824"
+        (folder / "logs").mkdir(parents=True)
+        (folder / "context.md").write_text("# a-change-20260824\n\n")
+        (folder / "logs" / "20260824T104812Z.md").write_text("# flo change\n")
+        plan = migrate.plan(self.repo)
+        self.assertEqual(plan.sessions, [])
+        self.assertIn(folder, plan.folders)
+        migrate.apply(plan)
+        self.assertFalse(folder.exists())
+
     def test_the_inbox_is_placed_like_anything_else(self):
         self.old_chat("_inbox", [
             ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "Something nobody routed")])
