@@ -29,6 +29,7 @@ import fcntl
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -476,7 +477,15 @@ def commit_in(root, relative, removed, message):
     if not relative and not gone:
         return
     if relative:
-        subprocess.run([*git, "add", "--", *relative], check=True)
+        # Not checked: `git add` refuses a gitignored path and fails the whole command, which is
+        # exactly what happens when flo falls back to recording into the code repo (where
+        # `workflows/` is ignored on purpose). Nothing staged then means nothing to commit, which
+        # the diff below works out on its own — the file on disk is the record, and the commit is
+        # bookkeeping. A real git problem shows up the same way: files kept, nothing committed.
+        added = subprocess.run([*git, "add", "--", *relative], capture_output=True, text=True)
+        if added.returncode != 0 and "ignored by one of your .gitignore files" not in added.stderr:
+            print(f"flo: git add failed in {root}, so nothing was committed there:\n"
+                  f"{added.stderr.strip()}", file=sys.stderr)
     if gone:
         subprocess.run([*git, "rm", "-q", "--cached", "--", *gone], check=True)
     if subprocess.run([*git, "diff", "--cached", "--quiet", "--", *relative, *gone]).returncode == 0:

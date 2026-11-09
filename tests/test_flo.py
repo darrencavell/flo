@@ -228,6 +228,22 @@ class Roots(unittest.TestCase):
     def test_nothing_configured_keeps_everything_in_the_code_repo(self):
         self.assertEqual(record.resolve_roots(self.code), ([self.code], self.code))
 
+    def test_recording_where_workflows_is_gitignored_keeps_the_files_and_does_not_crash(self):
+        """`git add` refuses an ignored path and fails the whole command. The code repo ignores
+        workflows/ on purpose, so the fallback must keep the file and skip the commit, not blow up
+        a Stop hook."""
+        (self.code / ".gitignore").write_text(".flo/\nconfig.local.toml\nworkflows/\n")
+        git(self.code, "add", ".gitignore")
+        git(self.code, "commit", "-q", "-m", "ignore workflows")
+        record.set_root(self.code, [self.code])
+        folder, _ = record.ensure_session_dir("20261108-fallback-aaaaaaaa")
+        path = folder / record.SESSION_FILE
+        path.write_text("# fallback\n")
+        with record.locked():
+            record.commit([path], "should not be committed")
+        self.assertTrue(path.is_file(), "the file on disk is the record")
+        self.assertNotIn("workflows", git(self.code, "log", "--name-only", "--format="))
+
     def test_recording_into_the_code_repo_says_so(self):
         """config.local.toml is gitignored, so a fresh clone of the code has no data root and
         silently records transcripts into the code clone. That has to be visible."""
