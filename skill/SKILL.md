@@ -1,6 +1,6 @@
 ---
 name: flo
-description: Chat memory for this machine, shared by Claude Code, Cursor and Codex. Use whenever the user says /flo, asks what was done or decided before, asks to resume or open a piece of work, names a ticket id, repo or topic that may have come up before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
+description: Chat memory for this machine, shared by Claude Code, Cursor, Codex and Antigravity. Use whenever the user says /flo, asks what was done or decided before, asks to resume or open a piece of work, names a ticket id, repo or topic that may have come up before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
 ---
 
 # flo

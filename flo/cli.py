@@ -32,8 +32,8 @@ examples:
   flo brief PROJ-2041          (a ticket id is just another search term)
   flo brief 20261109-flat-folders-a3f9c1b2     (one session, by its folder)
 
-Chats from Claude Code, Cursor (IDE and cursor-agent) and Codex are all recorded; the agent is in
-each file's frontmatter, not its path.
+Chats from Claude Code, Cursor (IDE and cursor-agent), Codex and Antigravity (agy) are all recorded;
+the agent is in each file's frontmatter, not its path.
 
 environment: FLO_DATA=<path>[:<path>] where workflows/ live, overriding read/write in config
              FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL override config.toml for one shell

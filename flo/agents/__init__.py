@@ -67,9 +67,9 @@ class Session:
         return [turn.text for turn in self.turns if turn.role == "you"]
 
 
-from . import claude, codex, cursor  # noqa: E402  (they import Turn and Session from here)
+from . import antigravity, claude, codex, cursor  # noqa: E402  (they import Turn and Session from here)
 
-ALL = [claude, cursor, codex]
+ALL = [claude, cursor, codex, antigravity]
 
 
 def named(name):

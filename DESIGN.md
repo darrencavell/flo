@@ -1,6 +1,6 @@
 # flo design
 
-flo records every agent chat (Claude Code, Cursor, Codex) into a folder of its own and gives you one
+flo records every agent chat (Claude Code, Cursor, Codex, Antigravity) into a folder of its own and gives you one
 command for finding what was said before. This document describes the current design only; `git log`
 on it is the changelog.
 
@@ -158,6 +158,7 @@ Everything that knows one agent lives in one module under `flo/agents/`:
 | `claude` | `~/.claude/projects/*/<session>.jsonl` | `Stop` → `flo sync --quiet` |
 | `cursor` | `~/.cursor/projects/<workspace>/agent-transcripts/<chat>/<chat>.jsonl` | `stop` → same |
 | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | none; the daily pass catches it |
+| `antigravity` | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` | `Stop` in `~/.gemini/config/hooks.json` → same |
 
 A module exposes `NAME`, `transcript_paths()`, `owns(path)`, `read_session(path)`, and
 `summary_command()` for the one model call flo still makes. Adding an agent is one module plus its

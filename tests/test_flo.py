@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from flo import agents, cli, config, migrate, record, redact, sync  # noqa: E402
-from flo.agents import claude, codex, cursor  # noqa: E402
+from flo.agents import antigravity, claude, codex, cursor  # noqa: E402
 
 
 def make_repo(workflows=True, gitignore=True):
@@ -83,16 +84,20 @@ class AgentRoots(RepoTest):
     def setUp(self):
         super().setUp()
         self.projects = Path(tempfile.mkdtemp())
-        self.saved_roots = claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS
+        self.saved_roots = (claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS,
+                            antigravity.BRAIN, antigravity.SUMMARIES)
         claude.PROJECTS = self.projects
         cursor.PROJECTS = Path(tempfile.mkdtemp())
         codex.SESSIONS = Path(tempfile.mkdtemp())
+        antigravity.BRAIN = Path(tempfile.mkdtemp())
+        antigravity.SUMMARIES = antigravity.BRAIN / "conversation_summaries.db"
         (self.projects / "-Users-x").mkdir()
         with record.locked():
             record.commit([p for p in [record.ensure_data_root()] if p], "scaffold")
 
     def tearDown(self):
-        claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS = self.saved_roots
+        (claude.PROJECTS, cursor.PROJECTS, codex.SESSIONS,
+         antigravity.BRAIN, antigravity.SUMMARIES) = self.saved_roots
         super().tearDown()
 
     def write_session(self, name, lines):
@@ -1073,6 +1078,57 @@ class Codex(AgentRoots):
     def test_codex_is_capture_only(self):
         self.assertFalse(getattr(codex, "RUNNABLE", True))
         self.assertNotIn("codex", agents.runnable_names())
+
+
+class Antigravity(AgentRoots):
+    """Steps shaped like the ones `agy` 1.x wrote on 2026-11-18."""
+
+    def write_conversation(self, conversation, steps, workspace="/Users/x/repo", parent=""):
+        logs = antigravity.BRAIN / conversation / antigravity.TRANSCRIPT.parent
+        logs.mkdir(parents=True)
+        path = logs / antigravity.TRANSCRIPT.name
+        path.write_text("\n".join(json.dumps(step) for step in steps) + "\n")
+        with sqlite3.connect(antigravity.SUMMARIES) as db:
+            db.execute("create table if not exists conversation_summaries (conversation_id text, "
+                       "workspace_uris text, parent_conversation_id text)")
+            db.execute("insert into conversation_summaries values (?, ?, ?)",
+                       (conversation, json.dumps([f"file://{workspace}"]), parent))
+        return path
+
+    def test_reads_steps_and_takes_cwd_from_the_conversation_index(self):
+        path = self.write_conversation("766ce72d-fa99", [
+            {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-11-18T05:00:19Z",
+             "content": "<USER_REQUEST>\nRead note.txt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n"
+                        "The current local time is: 2026-11-18T12:00:19+07:00.\n</ADDITIONAL_METADATA>"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-11-18T05:00:19Z",
+             "tool_calls": [{"name": "read_file", "args": {"Path": "/Users/x/repo/note.txt"}}]},
+            {"step_index": 2, "type": "GENERIC", "created_at": "2026-11-18T05:00:25Z",
+             "content": "Created At: 2026-11-18T12:00:25+07:00\nCompleted At: 2026-11-18T12:00:25+07:00\n"
+                        "Showing lines 1-1 of 1\n1: hello"},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "created_at": "2026-11-18T05:00:25Z",
+             "content": "note.txt says hello"},
+        ], workspace="/Users/x/my%20repo")
+        session = antigravity.read_session(path)
+        self.assertEqual((session.session_id, session.cwd), ("766ce72d-fa99", "/Users/x/my repo"))
+        self.assertEqual([t.role for t in session.turns], ["you", "call", "result", "agent"])
+        self.assertEqual(session.prompts, ["Read note.txt"])
+        self.assertEqual(session.turns[2].text, "Showing lines 1-1 of 1\n1: hello")
+        sync.sync(quiet=True)
+        self.assertEqual(self.only_folder().name, "20261118-read-note-txt-766ce72d")
+
+    def test_a_subagent_conversation_is_not_recorded_on_its_own(self):
+        prompt = {"type": "USER_INPUT", "created_at": "2026-11-18T05:00:19Z",
+                  "content": "<USER_REQUEST>do it</USER_REQUEST>"}
+        self.write_conversation("aaaaaaaa-main", [prompt])
+        self.write_conversation("bbbbbbbb-child", [prompt], parent="aaaaaaaa-main")
+        self.assertEqual([p.parents[2].name for p in antigravity.transcript_paths()], ["aaaaaaaa-main"])
+
+    def test_hook_names_its_transcript_by_transcript_path(self):
+        path = self.write_conversation("766ce72d-fa99", [])
+        self.assertEqual(sync.hook_transcripts({"transcriptPath": str(path)}), [path])
+
+    def test_antigravity_is_capture_only(self):
+        self.assertNotIn("antigravity", agents.runnable_names())
 
 
 # --- the command line -------------------------------------------------------------------------

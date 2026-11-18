@@ -1,4 +1,4 @@
-"""Capture: copies agent sessions (Claude, Cursor, Codex) into the archive, then summarises them.
+"""Capture: copies agent sessions (Claude, Cursor, Codex, Antigravity) into the archive, then summarises them.
 Three passes, cheapest first:
 
   flo sync              the session that just ended (the Claude and Cursor Stop hooks). No model
@@ -332,9 +332,9 @@ def recorded_session(path):
 
 def hook_transcripts(payload):
     """The transcript a Stop hook is about, as a one-item list, or None when the payload does not
-    say (then every transcript is checked, which costs a stat each). Claude sends `transcript_path`;
-    Cursor sends `conversation_id`, which names its chat folder."""
-    path = payload.get("transcript_path")
+    say (then every transcript is checked, which costs a stat each). Claude sends `transcript_path`,
+    agy `transcriptPath`; Cursor sends `conversation_id`, which names its chat folder."""
+    path = payload.get("transcript_path") or payload.get("transcriptPath")
     if path:
         return [Path(path).expanduser()]
     chat = payload.get("conversation_id")

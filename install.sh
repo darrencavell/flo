@@ -123,6 +123,27 @@ else
   echo "skip  Codex not installed (rerun this script after installing it)"
 fi
 
+# Antigravity CLI (agy, Gemini Enterprise): a Stop hook under the "flo" key of the global
+# ~/.gemini/config/hooks.json, the skill where agy finds user skills, and BRAIN.md copied into the
+# global ~/.gemini/GEMINI.md (rerun after editing it). agy wants a JSON object on the hook's stdout,
+# so flo's own output goes to stderr. Skipped until agy has run once.
+if [ -d "$HOME/.gemini/antigravity-cli" ]; then
+  mkdir -p "$HOME/.gemini/config/skills"
+  python3 - "$HOME/.gemini/config/hooks.json" "$FLO" <<'PY'
+import json, os, sys
+path, flo = sys.argv[1:]
+config = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
+config["flo"] = {"Stop": [{"type": "command", "command": f"{flo} sync --quiet >&2; echo '{{}}'",
+                           "timeout": 30}]}
+json.dump(config, open(path, "w"), indent=2)
+PY
+  ln -sfn "$REPO/skill" "$HOME/.gemini/config/skills/flo"
+  replace_block "$HOME/.gemini/GEMINI.md" "flo brain" "$(cat "$REPO/BRAIN.md")"
+  echo "ok    Antigravity hook: Stop -> flo sync, skill linked, BRAIN.md in ~/.gemini/GEMINI.md"
+else
+  echo "skip  Antigravity CLI not installed (rerun this script after running agy once)"
+fi
+
 # --- LaunchAgent: the daily pass at 09:00 ------------------------------------------------------------
 # Catches sessions no hook recorded (Codex has none) and summarises the last days' sessions, once a
 # day so model calls stay few. launchd runs a missed time on wake. The PATH carries the agent CLIs

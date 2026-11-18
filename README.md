@@ -2,7 +2,7 @@
 
 Every agent chat recorded, and one command for finding what was said before.
 
-You keep working the way you do: open Claude Code, Cursor or Codex anywhere, talk to it. flo copies
+You keep working the way you do: open Claude Code, Cursor, Codex or Antigravity (`agy`) anywhere, talk to it. flo copies
 every session into a folder of its own, summarises it once it is finished, and keeps a searchable
 index over the lot. Nothing to remember, nothing to file.
 
@@ -18,7 +18,7 @@ git clone git@github.com:darrencavell/flo.git ~/Documents/flo
 
 `install.sh` is idempotent. It links `flo` into `~/.local/bin`, links the skill (read by Claude Code
 and Cursor), copies the `/flo` command, imports `BRAIN.md` into `~/.claude/CLAUDE.md`, adds the
-Claude and Cursor Stop hooks, wires Codex if it is installed, loads a LaunchAgent that runs
+Claude and Cursor Stop hooks, wires Codex and the Antigravity CLI if they are installed, loads a LaunchAgent that runs
 `flo sync --daily` at 09:00, and records every session already on the machine. Restart Claude Code
 and Cursor afterwards; rerun it after installing a new agent.
 
@@ -76,7 +76,7 @@ bin/flo                         launcher
 bin/reclone-after-split         moves a machine onto the split repos, once
 flo/                            the code (stdlib Python): cli, config, record, sync, migrate,
                                 redact, terminal
-flo/agents/                     one module per agent: claude, cursor, codex
+flo/agents/                     one module per agent: claude, cursor, codex, antigravity
 tests/                          python3 -m unittest discover -s tests
 BRAIN.md                        what every agent is told about flo
 config.toml                     settings shared by every machine (created by flo config)

@@ -1,6 +1,6 @@
 # flo: shared memory across agents
 
-flo records every agent session (Claude Code, Cursor, Codex) into a folder of its own. Code lives in
+flo records every agent session (Claude Code, Cursor, Codex, Antigravity) into a folder of its own. Code lives in
 `~/Documents/flo`; the records live in whichever data repo this machine is configured for —
 `flo config` prints the paths. Sessions are copied in automatically; you never write them.
 
