@@ -181,6 +181,11 @@ each, in order, so position is its id. Cursor records no results at all. Without
 results keep transcript order and each result keeps a `**result**` label. A call made before any
 reply opens the agent's turn, so a `you` range holds only the prompt.
 
+**A turn stays small enough to read alone.** An agent turn splits at its next call once it passes 300
+lines, because agy rarely writes between calls and one unsplit turn held 12,000 lines. The table's
+hint lists one turn's calls with their line numbers (an `awk` over the range), so an agent reads the
+summary and table, then a turn's outline, then only the call it needs.
+
 Only the transcript section changed shape, so every parser of these files (`existing_summary()`,
 `recorded_session()`, the index digest, `migrate.prompts_in()`) reads old and new files alike. That
 matters because most sessions cannot be re-rendered: their source transcript is gone.

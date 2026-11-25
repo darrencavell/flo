@@ -547,6 +547,27 @@ class Rendering(AgentRoots):
         self.assertNotIn("**Bash**", you)
         self.assertInOrder(text, "### claude · 2026-10-18 10:00", "**Bash**", "Done.")
 
+    def test_a_long_run_of_calls_without_a_reply_splits_into_readable_turns(self):
+        """agy rarely writes between calls, so one unsplit turn held 12,000 lines."""
+        output = "\n".join(f"line {n}" for n in range(40))
+        records = []
+        for n in range(30):
+            records += [self.calls((f"t{n}", "Bash", {"command": f"step {n}"})),
+                        self.results((f"t{n}", output))]
+        text = self.render(records)
+        lines = text.split("\n")
+        rows = sync.turn_ranges(lines)
+        self.assertGreater(len(rows), 3)
+        for _, start, end in rows:
+            self.assertLessEqual(end - start, sync.TURN_LINES + 60)
+        for _, start, _ in rows[2:]:
+            self.assertTrue(lines[start + 1].startswith("**Bash**"), "a split lands on a call")
+
+    def test_the_turn_table_says_how_to_list_one_turns_calls(self):
+        self.render([self.calls(("t1", "Bash", {"command": "ls"}))])
+        text = sync.render(claude.read_session(self.projects / "-Users-x" / "aaaaaaaa-1111.jsonl"), "s")
+        self.assertIn("awk 'NR>=<first> && NR<=<last> && /^\\*\\*/ {print NR\": \"$0}'", text)
+
     def test_backticks_in_commands_paths_and_output_stay_contained(self):
         text = self.render([
             self.calls(("t1", "Bash", {"command": "echo '```'"}), ("t2", "Read", {"file_path": "a`b.md"})),

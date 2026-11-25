@@ -32,6 +32,7 @@ from . import agents, config, record, redact
 MAX_TEXT_BYTES = 64 * 1024         # per prompt, reply or thought
 MAX_RESULT_BYTES = 16 * 1024       # per tool output or written file: results were 58% of the archive
 RESULT_LINES = 15                  # lines of tool output shown before the rest folds away
+TURN_LINES = 300                   # past this, the agent's next call opens a new turn to read alone
 IDLE_BEFORE_SUMMARY = 30 * 60      # seconds without new turns before a session counts as finished
 SUMMARY_MAX_AGE = 3 * 24 * 3600    # older history is never summarised; resuming it makes it new
 MAX_TRIES = 3                      # model calls per session and job, until its transcript changes
@@ -357,7 +358,8 @@ def toc_block(ranges, offset):
     rows = [f"| {start + offset}–{end + offset} | {label} |" for label, start, end in ranges]
     return [TOC_START, "## Turns", "",
             "_Line ranges in this file. Read one turn with `sed -n '<first>,<last>p' <this file>`,"
-            " rather than reading the transcript._", "",
+            " rather than reading the transcript. List a turn's tool calls first with"
+            " `awk 'NR>=<first> && NR<=<last> && /^\\*\\*/ {print NR\": \"$0}' <this file>`._", "",
             "| lines | turn |", "| --- | --- |", *rows, TOC_END, ""]
 
 
@@ -408,7 +410,7 @@ def render(session, summary, title=None):
     answers = {turn.call_id: turn for turn in session.turns
                if turn.role in ("result", "error") and turn.call_id}
     asked = {turn.call_id for turn in session.turns if turn.role == "call" and turn.call_id}
-    section = None
+    section, since = None, 0
     for turn in session.turns:
         if turn.role in ("result", "error") and turn.call_id in asked:
             continue
@@ -417,7 +419,11 @@ def render(session, summary, title=None):
             lines += [f"### you · {stamp}", "", record.quote(cap(turn.text, MAX_TEXT_BYTES, session.source)), ""]
             section = "you"
             continue
-        if turn.role == "agent" or section != "agent":
+        # agy rarely writes between calls, so without a split one turn held 12,000 lines.
+        too_long = (turn.role == "call" and section == "agent"
+                    and "\n".join(lines[since:]).count("\n") > TURN_LINES)
+        if turn.role == "agent" or section != "agent" or too_long:
+            since = len(lines)
             lines += [f"### {session.agent} · {stamp}", ""]
             section = "agent"
         if turn.role == "agent":
