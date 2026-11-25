@@ -77,6 +77,7 @@ def read_session(path):
         handle = open(path, errors="replace")
     except OSError:
         return None
+    pending = []    # ids of the last response's calls not yet answered, oldest first
     with handle:
         for raw in handle:
             try:
@@ -87,16 +88,23 @@ def read_session(path):
             kind = step.get("type")
             content = (step.get("content") or "").strip()
             if kind == "USER_INPUT":
+                pending = []
                 prompt = human_text(content)
                 if prompt:
                     session.turns.append(Turn("you", prompt, timestamp))
             elif kind == "PLANNER_RESPONSE":
                 if content:
                     session.turns.append(Turn("agent", content, timestamp))
-                for call in step.get("tool_calls") or []:
-                    arguments = json.dumps(call.get("args") or {}, indent=1, ensure_ascii=False)
-                    session.turns.append(Turn("call", f"{call.get('name')}\n{arguments}", timestamp))
+                # agy gives a call no id, but answers a response's calls with one GENERIC step
+                # each, in order, so the position is the id.
+                pending = []
+                for number, call in enumerate(step.get("tool_calls") or []):
+                    pending.append(f"{step.get('step_index')}:{number}")
+                    session.turns.append(Turn("call", call.get("name") or "tool", timestamp,
+                                              pending[-1], call.get("args") or {}))
             elif content:
                 role = "error" if "ERROR" in f"{kind} {step.get('status')}" else "result"
-                session.turns.append(Turn(role, STEP_TIMES.sub("", content).strip(), timestamp))
+                answers = pending.pop(0) if kind == "GENERIC" and pending else ""
+                session.turns.append(Turn(role, STEP_TIMES.sub("", content).strip(), timestamp,
+                                          answers))
     return session

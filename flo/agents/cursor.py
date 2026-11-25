@@ -116,9 +116,8 @@ def read_session(path):
             elif block.get("type") == "text" and (block.get("text") or "").strip():
                 session.turns.append(Turn("agent", block["text"].strip(), timestamp or modified))
             elif block.get("type") == "tool_use":
-                arguments = json.dumps(block.get("input") or {}, indent=1, ensure_ascii=False)
-                session.turns.append(Turn("call", f"{block.get('name')}\n{arguments}",
-                                          timestamp or modified))
+                session.turns.append(Turn("call", block.get("name") or "tool", timestamp or modified,
+                                          block.get("id") or "", block.get("input") or {}))
     return session
 
 

@@ -100,7 +100,7 @@ walk the whole history.
 
 ## `session.md`
 
-```markdown
+````markdown
 ---
 agent: claude
 session: 00000000-0000-0000-0000-000000000000
@@ -133,7 +133,25 @@ Moved scrubbing into render(); planned the migration.
 ### you · 2026-11-08 03:28
 
 > what you asked, quoted line by line
+
+### claude · 2026-11-08 03:29
+
+**Bash** · Run the suite
+
+```sh
+python3 -m unittest discover -s tests
 ```
+
+```
+the first 15 lines of output
+```
+
+<details><summary>40 more lines</summary>
+
+(the rest, in a fence)
+
+</details>
+````
 
 The frontmatter is **quoted where it has to be.** A bare `-` opens a YAML block sequence, so
 `branch: -` made the whole file invalid and GitHub's preview failed on line 4 — for 397 of 417
@@ -142,7 +160,30 @@ rather than the instance.
 
 **The `## Turns` table is the point of the file.** A 764 KB session is 12,000 lines; an agent should
 read one 200-line turn out of it with `sed -n`, not 190k tokens. Redaction runs before the table is
-built, because collapsing a key block changes how many lines there are to count.
+built, because collapsing a key block changes how many lines there are to count. A heading inside a
+code fence is tool output, not a turn (flo's own sessions `sed` session files), so the table skips
+it; a file whose fence never closes counts every heading instead of losing the turns after it.
+
+**A tool call reads the way the chat showed it.** A file is rarely opened, and when it is, it is
+being reviewed, so each call is one unit:
+
+- **One header line** naming what the call acted on: a shell call's description, then its command in
+  an `sh` fence; a path for Read, Write and Edit; the pattern for a search; the skill; the subagent
+  and its task; `server.tool` for MCP. Anything else gets its arguments as compact JSON, minus the
+  keys an agent adds to steer its own harness (`WaitMsBeforeAsync`, `toolSummary`, and so on).
+- **Its own result directly beneath**, paired by call id, so parallel calls do not read as N calls
+  and then N results. An error is labelled `**error**`; empty output is one line.
+- **Short by default.** Fifteen lines of output show, the rest fold into `<details>`. An edit is a
+  `diff` fence; written content folds like output.
+
+Pairing needs ids. Claude and Codex give them; Antigravity answers a response's calls with one step
+each, in order, so position is its id. Cursor records no results at all. Without ids, calls and
+results keep transcript order and each result keeps a `**result**` label. A call made before any
+reply opens the agent's turn, so a `you` range holds only the prompt.
+
+Only the transcript section changed shape, so every parser of these files (`existing_summary()`,
+`recorded_session()`, the index digest, `migrate.prompts_in()`) reads old and new files alike. That
+matters because most sessions cannot be re-rendered: their source transcript is gone.
 
 There is no `context.md`. It used to be each chat's front page, carrying `ask`, `do` and `note`
 entries plus a rolling state-of-play block — but 412 of 496 entries in the archive were `session`
@@ -187,9 +228,9 @@ Reads every agent's transcripts whose size or mtime changed since the last run (
 
 1. Skip flo's own runs: their first prompt starts with `[flo]`.
 2. Render to markdown: frontmatter, a Summary section, the `## Turns` index, then every prompt,
-   reply, thinking block, tool call with its full arguments, and tool result. Harness noise (system
-   reminders, hook output, skill bodies) is dropped. One tool result is capped at 64 KB with a
-   pointer to the source jsonl.
+   reply, thinking block, and tool call paired with its result. Harness noise (system reminders,
+   hook output, skill bodies) is dropped. Tool output and written content are capped at 16 KB each
+   (results were 58% of the archive's bytes), prose at 64 KB, with a pointer to the source jsonl.
 3. Write it to its own folder and regenerate `INDEX.md`.
 
 A session whose folder belongs to a root this machine only reads is left alone.

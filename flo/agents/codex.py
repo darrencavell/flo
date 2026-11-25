@@ -30,11 +30,12 @@ def human_text(text):
     return None if bare_ui_command(text) else text
 
 
-def pretty(arguments):
+def arguments_of(raw):
+    """function_call.arguments is a JSON string; custom_tool_call.input (apply_patch) is raw text."""
     try:
-        return json.dumps(json.loads(arguments), indent=1, ensure_ascii=False)
+        return json.loads(raw)
     except (TypeError, ValueError):
-        return str(arguments or "")
+        return str(raw or "")
 
 
 def output_text(output):
@@ -85,11 +86,13 @@ def read_session(path):
                 if text:
                     session.turns.append(Turn("think", text, timestamp))
             elif item in ("function_call", "custom_tool_call"):
-                arguments = payload.get("arguments", payload.get("input"))
-                session.turns.append(Turn("call", f"{payload.get('name')}\n{pretty(arguments)}", timestamp))
+                arguments = arguments_of(payload.get("arguments", payload.get("input")))
+                session.turns.append(Turn("call", payload.get("name") or "tool", timestamp,
+                                          payload.get("call_id") or "", arguments))
             elif item == "local_shell_call":
-                session.turns.append(Turn("call", f"shell\n{pretty(json.dumps(payload.get('action')))}",
-                                          timestamp))
+                session.turns.append(Turn("call", "shell", timestamp, payload.get("call_id") or "",
+                                          payload.get("action") or {}))
             elif item in ("function_call_output", "custom_tool_call_output"):
-                session.turns.append(Turn("result", output_text(payload.get("output")), timestamp))
+                session.turns.append(Turn("result", output_text(payload.get("output")), timestamp,
+                                          payload.get("call_id") or ""))
     return session

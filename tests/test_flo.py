@@ -384,7 +384,7 @@ class Toc(AgentRoots):
         cut = subprocess.run(["sed", "-n", f"{start},{end}p", str(path)],
                              capture_output=True, text=True).stdout
         self.assertTrue(cut.startswith("### claude · 2026-10-18 10:01"))
-        self.assertIn("**call** `Bash`", cut)
+        self.assertIn("**Bash**", cut)
         self.assertIn("### Decisions", cut, "an agent's own heading stays inside its turn")
         self.assertNotIn("### you · 2026-10-18 10:03", cut)
 
@@ -411,6 +411,166 @@ class Toc(AgentRoots):
         self.assertEqual(sync.existing_summary(path), "It was a header mismatch.")
 
 
+    def test_a_turn_heading_inside_tool_output_does_not_split_the_turn(self):
+        """A `sed -n` of a session.md is ordinary tool output in flo's own sessions."""
+        lines = ["## Transcript", "", "### you · 2026-10-18 10:00", "", "> show it", "",
+                 "### claude · 2026-10-18 10:01", "", "```", "### you · 2026-10-18 10:03", "```"]
+        self.assertEqual([label for label, _, _ in sync.turn_ranges(lines)],
+                         ["you · 2026-10-18 10:00", "claude · 2026-10-18 10:01"])
+
+    def test_an_unbalanced_fence_falls_back_to_counting_every_heading(self):
+        lines = ["### you · 2026-10-18 10:00", "", "```", "half a fence", "",
+                 "### claude · 2026-10-18 10:01", "", "Done."]
+        self.assertEqual(len(sync.turn_ranges(lines)), 2)
+
+
+class Rendering(AgentRoots):
+    def render(self, records):
+        path = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "go"), *records])
+        return sync.render(claude.read_session(path), "s")
+
+    def calls(self, *calls, at="2026-10-18T03:00:01Z"):
+        return transcript_line("assistant", at, [
+            {"type": "tool_use", "id": call_id, "name": name, "input": arguments}
+            for call_id, name, arguments in calls])
+
+    def results(self, *results, at="2026-10-18T03:00:02Z", error=False):
+        return transcript_line("user", at, [
+            {"type": "tool_result", "tool_use_id": call_id, "content": text, "is_error": error}
+            for call_id, text in results])
+
+    def assertInOrder(self, text, *parts):
+        at = -1
+        for part in parts:
+            found = text.find(part, at + 1)
+            self.assertGreater(found, at, f"{part!r} missing or out of order")
+            at = found
+
+    def test_parallel_calls_each_render_beside_their_own_result(self):
+        text = self.render([
+            self.calls(("t1", "Bash", {"command": "a", "description": "one"}),
+                       ("t2", "Bash", {"command": "b", "description": "two"})),
+            self.results(("t2", "out-2")), self.results(("t1", "out-1"))])
+        self.assertInOrder(text, "**Bash** · one", "out-1", "**Bash** · two", "out-2")
+
+    def test_bash_shows_description_and_command_not_json(self):
+        text = self.render([self.calls(("t1", "Bash", {"command": "ls -la", "description":
+                                                        "List files", "timeout": 5000}))])
+        self.assertIn("**Bash** · List files\n\n```sh\nls -la\n```", text)
+        self.assertNotIn('"command"', text)
+        self.assertNotIn("5000", text)
+
+    def test_noise_keys_never_reach_the_file(self):
+        session = agents.Session("antigravity", "766ce72d-fa99", Path("/x.jsonl"), turns=[
+            agents.Turn("you", "go", "2026-10-18T03:00:00Z"),
+            agents.Turn("call", "run_command", "2026-10-18T03:00:01Z", "1:0", {
+                "CommandLine": "git status", "WaitMsBeforeAsync": 10000, "BypassSandbox": True,
+                "toolSummary": "Check the tree"})])
+        text = sync.render(session, "s")
+        self.assertIn("**run_command** · Check the tree\n\n```sh\ngit status\n```", text)
+        for noise in ("WaitMsBeforeAsync", "BypassSandbox", "toolSummary", "10000"):
+            self.assertNotIn(noise, text)
+
+    def test_each_known_tool_gets_its_one_line_header(self):
+        text = self.render([self.calls(
+            ("t1", "Read", {"file_path": "app/x.rb", "offset": 225, "limit": 36}),
+            ("t2", "Grep", {"pattern": "def handle", "path": "app/lib"}),
+            ("t3", "Skill", {"skill": "superpowers:writing-plans"}),
+            ("t4", "Agent", {"subagent_type": "Explore", "description": "Find the retry",
+                             "prompt": "look for retries"}),
+            ("t5", "mcp__gitlab__get_merge_request", {"merge_request_iid": 2702}),
+            ("t6", "Write", {"file_path": "notes/plan.md", "content": "# Plan"}))])
+        for header in ("**Read** `app/x.rb` · lines 225–260", "**Grep** `def handle` in `app/lib`",
+                       "**Skill** `superpowers:writing-plans`", "**Agent** · Explore · Find the retry",
+                       '**gitlab.get_merge_request** `{"merge_request_iid": 2702}`',
+                       "**Write** `notes/plan.md`\n\n```md\n# Plan\n```"):
+            self.assertIn(header, text)
+
+    def test_an_edit_renders_as_a_diff(self):
+        text = self.render([self.calls(("t1", "Edit", {
+            "file_path": "a.rb", "old_string": "x = 1\ny = 2", "new_string": "x = 3"}))])
+        self.assertIn("**Edit** `a.rb`\n\n```diff\n-x = 1\n-y = 2\n+x = 3\n```", text)
+
+    def test_a_long_result_shows_fifteen_lines_and_folds_the_rest(self):
+        output = "\n".join(f"line {n}" for n in range(1, 41))
+        text = self.render([self.calls(("t1", "Bash", {"command": "seq"})),
+                            self.results(("t1", output))])
+        self.assertInOrder(text, "line 15\n```", "<details><summary>25 more lines</summary>",
+                           "line 16\n", "line 40\n```", "</details>")
+
+    def test_only_tool_output_is_cut_at_the_result_cap(self):
+        prompt = "p" * 20_000
+        path = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", prompt),
+            self.calls(("t1", "Bash", {"command": "cat big"})),
+            self.results(("t1", "o" * 20_000))])
+        text = sync.render(claude.read_session(path), "s")
+        self.assertIn(prompt, text)
+        self.assertIn("[cut at 16 KB, full text in", text)
+        self.assertNotIn("o" * 17_000, text)
+
+    def test_an_error_result_is_marked(self):
+        text = self.render([self.calls(("t1", "Bash", {"command": "false"})),
+                            self.results(("t1", "exit 1"), error=True)])
+        self.assertInOrder(text, "**Bash**", "**error**", "exit 1")
+
+    def test_an_empty_result_is_one_line(self):
+        text = self.render([self.calls(("t1", "Bash", {"command": "true"})),
+                            self.results(("t1", ""))])
+        self.assertIn("_(no output)_", text)
+
+    def test_an_unknown_tool_falls_back_to_compact_json(self):
+        text = self.render([self.calls(("t1", "Frobnicate", {"level": 3, "WaitMsBeforeAsync": 9}))])
+        self.assertIn('**Frobnicate** `{"level": 3}`', text)
+
+    def test_calls_without_ids_render_in_order_unpaired(self):
+        session = agents.Session("codex", "0199-aaaa", Path("/x.jsonl"), turns=[
+            agents.Turn("you", "go", "2026-10-18T03:00:00Z"),
+            agents.Turn("call", "shell", "2026-10-18T03:00:01Z", "", {"command": ["ls"]}),
+            agents.Turn("call", "shell", "2026-10-18T03:00:01Z", "", {"command": ["pwd"]}),
+            agents.Turn("result", "README.md", "2026-10-18T03:00:02Z"),
+            agents.Turn("result", "/Users/x", "2026-10-18T03:00:02Z")])
+        self.assertInOrder(sync.render(session, "s"), "```sh\nls\n```", "```sh\npwd\n```",
+                           "**result**", "README.md", "**result**", "/Users/x")
+
+    def test_tool_calls_before_any_reply_get_the_agent_heading(self):
+        text = self.render([self.calls(("t1", "Bash", {"command": "ls"})),
+                            self.results(("t1", "README.md")),
+                            transcript_line("assistant", "2026-10-18T03:00:03Z",
+                                            [{"type": "text", "text": "Done."}])])
+        lines = text.split("\n")
+        rows = sync.turn_ranges(lines)
+        self.assertEqual([label for label, _, _ in rows][:2],
+                         ["you · 2026-10-18 10:00", "claude · 2026-10-18 10:00"])
+        you = "\n".join(lines[rows[0][1] - 1:rows[0][2]])
+        self.assertNotIn("**Bash**", you)
+        self.assertInOrder(text, "### claude · 2026-10-18 10:00", "**Bash**", "Done.")
+
+    def test_backticks_in_commands_paths_and_output_stay_contained(self):
+        text = self.render([
+            self.calls(("t1", "Bash", {"command": "echo '```'"}), ("t2", "Read", {"file_path": "a`b.md"})),
+            self.results(("t1", "```\n### you · 2026-10-18 10:09\n```"), ("t2", "x")),
+            transcript_line("assistant", "2026-10-18T03:00:03Z", [{"type": "text", "text": "Done."}])])
+        self.assertIn("**Read** ``a`b.md``", text)
+        labels = [label for label, _, _ in sync.turn_ranges(text.split("\n"))]
+        self.assertEqual(labels, ["you · 2026-10-18 10:00", "claude · 2026-10-18 10:00",
+                                  "claude · 2026-10-18 10:00"])
+
+    def test_old_and_new_formats_both_read_back(self):
+        old = ("---\nagent: claude\nsession: aaaaaaaa-1111\nstarted: 2026-10-18T10:00:00+07:00\n---\n\n"
+               "# t\n\n## Summary\n\nOld summary.\n\n## Transcript\n\n### you · 2026-10-18 10:00\n\n"
+               "> go\n\n### claude · 2026-10-18 10:01\n\n**call** `Bash`\n\n```json\n{\n \"command\": \"ls\"\n}\n```\n\n"
+               "**result**\n\n```\nREADME.md\n```\n")
+        text = self.render([self.calls(("t1", "Bash", {"command": "ls"})), self.results(("t1", "x"))])
+        for body, summary in ((old, "Old summary."), (text, "s")):
+            path = Path(tempfile.mkdtemp()) / "session.md"
+            path.write_text("\n".join(sync.with_toc(body.split("\n"))))
+            self.assertEqual(sync.existing_summary(path), summary)
+            self.assertEqual(sync.recorded_session(path).prompts, ["### you · "])
+            self.assertEqual(list(migrate.prompts_in(path.read_text())), ["go"])
+
+
 # --- capture ----------------------------------------------------------------------------------
 
 class Sync(AgentRoots):
@@ -428,7 +588,7 @@ class Sync(AgentRoots):
         self.assertEqual(folder.name, "20261018-why-does-the-export-post-aaaaaaaa")
         text = (folder / record.SESSION_FILE).read_text()
         self.assertIn("# why does the export POST return 409?", text)
-        self.assertIn("**call** `Bash`", text)
+        self.assertIn("**Bash**", text)
         self.assertNotIn("system-reminder", text)
         self.assertIn("workflows/20261018-why-does-the-export-post-aaaaaaaa/session.md",
                       git(self.repo, "show", "--name-only", "--format=", "HEAD"))
@@ -713,7 +873,7 @@ class Brief(AgentRoots):
         self.assertIn("… 1 more, find them with", record.brief("2026", limit=2))
 
     def test_the_brief_tells_the_agent_how_to_read(self):
-        for out in (record.brief("billing-portal"), record.brief()):
+        for out in (record.brief("billing-portal"), record.brief(days=3650)):
             self.assertIn("Never read a session.md or INDEX.md in full", out)
             self.assertIn("sed -n", out)
 
@@ -1002,6 +1162,20 @@ class Concurrency(RepoTest):
 
 # --- the other agents -------------------------------------------------------------------------
 
+class Readers(AgentRoots):
+    def test_claude_calls_and_results_share_the_tool_use_id(self):
+        path = self.write_session("aaaaaaaa-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "list it"),
+            transcript_line("assistant", "2026-10-18T03:00:01Z", [
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]),
+            transcript_line("user", "2026-10-18T03:00:02Z", [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "README.md"}]),
+        ])
+        call, result = claude.read_session(path).turns[1:]
+        self.assertEqual((call.role, call.text, call.arguments), ("call", "Bash", {"command": "ls"}))
+        self.assertEqual((call.call_id, result.call_id), ("t1", "t1"))
+
+
 class Cursor(AgentRoots):
     def write_chat(self, workspace, chat, records):
         folder = cursor.PROJECTS / workspace / "agent-transcripts" / chat
@@ -1022,6 +1196,8 @@ class Cursor(AgentRoots):
         self.assertEqual(session.prompts, ["explore the export routes"])
         self.assertEqual(session.started, "2026-10-18T01:05:00+07:00")
         self.assertEqual([t.role for t in session.turns], ["you", "agent", "call"])
+        call = session.turns[2]
+        self.assertEqual((call.text, call.call_id, call.arguments), ("Shell", "", {"command": "ls"}))
 
     def test_a_cursor_chat_gets_a_folder_like_any_other(self):
         self.write_chat("Users-x", "c2", [{"role": "user", "message": {"content": [{"type": "text",
@@ -1059,9 +1235,11 @@ class Codex(AgentRoots):
                 "type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": "fix the retry"}]}},
             {"timestamp": "2026-10-18T03:00:03Z", "type": "response_item", "payload": {
-                "type": "function_call", "name": "shell", "arguments": "{\"command\": [\"ls\"]}"}},
+                "type": "function_call", "name": "shell", "call_id": "c1",
+                "arguments": "{\"command\": [\"ls\"]}"}},
             {"timestamp": "2026-10-18T03:00:04Z", "type": "response_item", "payload": {
-                "type": "function_call_output", "output": "{\"output\": \"README.md\"}"}},
+                "type": "function_call_output", "call_id": "c1",
+                "output": "{\"output\": \"README.md\"}"}},
             {"timestamp": "2026-10-18T03:00:05Z", "type": "response_item", "payload": {
                 "type": "message", "role": "assistant",
                 "content": [{"type": "output_text", "text": "done"}]}},
@@ -1073,6 +1251,9 @@ class Codex(AgentRoots):
         self.assertEqual((session.session_id, session.branch), ("0199-aaaa", "a-branch"))
         self.assertEqual([t.role for t in session.turns], ["you", "call", "result", "agent"])
         self.assertEqual(session.turns[2].text, "README.md")
+        call, result = session.turns[1], session.turns[2]
+        self.assertEqual((call.text, call.arguments), ("shell", {"command": ["ls"]}))
+        self.assertEqual((call.call_id, result.call_id), ("c1", "c1"))
         self.assertEqual(self.only_folder().name, "20261018-fix-the-retry-0199aaaa")
 
     def test_codex_is_capture_only(self):
@@ -1115,6 +1296,29 @@ class Antigravity(AgentRoots):
         self.assertEqual(session.turns[2].text, "Showing lines 1-1 of 1\n1: hello")
         sync.sync(quiet=True)
         self.assertEqual(self.only_folder().name, "20261118-read-note-txt-766ce72d")
+
+    def test_results_pair_with_calls_by_position(self):
+        """agy gives a call no id, but answers a response's calls with one GENERIC step each, in
+        order. An ERROR_MESSAGE answers nothing: it is the harness talking."""
+        path = self.write_conversation("766ce72d-fa99", [
+            {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-11-18T05:00:19Z",
+             "content": "<USER_REQUEST>look</USER_REQUEST>"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-11-18T05:00:19Z",
+             "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}},
+                            {"name": "run_command", "args": {"CommandLine": "pwd"}}]},
+            {"step_index": 2, "type": "GENERIC", "created_at": "2026-11-18T05:00:20Z",
+             "content": "README.md"},
+            {"step_index": 3, "type": "GENERIC", "created_at": "2026-11-18T05:00:21Z",
+             "content": "/Users/x"},
+            {"step_index": 4, "type": "ERROR_MESSAGE", "created_at": "2026-11-18T05:00:22Z",
+             "content": "Error: The stream was interrupted."},
+        ])
+        turns = antigravity.read_session(path).turns
+        self.assertEqual([t.role for t in turns], ["you", "call", "call", "result", "result", "error"])
+        first, second = turns[1].call_id, turns[2].call_id
+        self.assertTrue(first and second and first != second)
+        self.assertEqual([t.call_id for t in turns[3:]], [first, second, ""])
+        self.assertEqual(turns[1].arguments, {"CommandLine": "ls"})
 
     def test_a_subagent_conversation_is_not_recorded_on_its_own(self):
         prompt = {"type": "USER_INPUT", "created_at": "2026-11-18T05:00:19Z",

@@ -39,8 +39,10 @@ def bare_ui_command(text):
 @dataclass
 class Turn:
     role: str          # you, agent, think, call, result, error
-    text: str
+    text: str          # a call's tool name
     timestamp: str
+    call_id: str = ""  # pairs a result with its call; "" when the agent gives none
+    arguments: object = None   # a call's input: a dict, or the raw string when it is not JSON
 
 
 @dataclass

@@ -95,11 +95,12 @@ def read_session(path):
                 elif block_type == "thinking" and (block.get("thinking") or "").strip():
                     session.turns.append(Turn("think", block["thinking"].strip(), timestamp))
                 elif block_type == "tool_use":
-                    arguments = json.dumps(block.get("input") or {}, indent=1, ensure_ascii=False)
-                    session.turns.append(Turn("call", f"{block.get('name')}\n{arguments}", timestamp))
+                    session.turns.append(Turn("call", block.get("name") or "tool", timestamp,
+                                              block.get("id") or "", block.get("input") or {}))
                 elif block_type == "tool_result":
                     role = "error" if block.get("is_error") else "result"
-                    session.turns.append(Turn(role, block_text(block.get("content")), timestamp))
+                    session.turns.append(Turn(role, block_text(block.get("content")), timestamp,
+                                              block.get("tool_use_id") or ""))
     return session
 
 

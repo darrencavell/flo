@@ -22,13 +22,16 @@ commit all happen under the repo lock.
 import datetime as dt
 import json
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
 
 from . import agents, config, record, redact
 
-MAX_RESULT_BYTES = 64 * 1024       # per tool result, so one stray `cat` of a log stays reasonable
+MAX_TEXT_BYTES = 64 * 1024         # per prompt, reply or thought
+MAX_RESULT_BYTES = 16 * 1024       # per tool output or written file: results were 58% of the archive
+RESULT_LINES = 15                  # lines of tool output shown before the rest folds away
 IDLE_BEFORE_SUMMARY = 30 * 60      # seconds without new turns before a session counts as finished
 SUMMARY_MAX_AGE = 3 * 24 * 3600    # older history is never summarised; resuming it makes it new
 MAX_TRIES = 3                      # model calls per session and job, until its transcript changes
@@ -163,6 +166,123 @@ def fence(text, info=""):
     return f"{ticks}{info}\n{text}\n{ticks}"
 
 
+def cap(text, limit, source):
+    if len(text.encode()) <= limit:
+        return text
+    return (text.encode()[:limit].decode(errors="ignore")
+            + f"\n[cut at {limit // 1024} KB, full text in {source}]")
+
+
+def inline(text, limit=300):
+    """A one-line code span that no backtick inside can close."""
+    text = " ".join(str(text).split())
+    text = text if len(text) <= limit else text[:limit] + "…"
+    ticks = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def folded(text, info=""):
+    """The first RESULT_LINES lines in a fence, and the rest folded away beneath them."""
+    lines = text.split("\n")
+    shown = [fence("\n".join(lines[:RESULT_LINES]), info), ""]
+    rest = lines[RESULT_LINES:]
+    if not rest:
+        return shown
+    return shown + [f"<details><summary>{len(rest)} more lines</summary>", "",
+                    fence("\n".join(rest), info), "", "</details>", ""]
+
+
+# Keys an agent adds to steer its own harness, which say nothing about what the call did.
+NOISE_KEYS = frozenset({"WaitMsBeforeAsync", "toolSummary", "BypassSandbox", "timeout",
+                        "block_until_ms", "notify_on_output", "request_smart_mode_approval",
+                        "smart_mode_block_reason"})
+SHELL_TOOLS = frozenset({"Bash", "Shell", "run_command", "shell", "exec_command"})
+READ_TOOLS = frozenset({"Read", "ReadFile", "read_file", "view_file"})
+WRITE_TOOLS = frozenset({"Write", "write_file", "write_to_file"})
+EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "StrReplace", "edit_file", "replace_file_content"})
+SEARCH_TOOLS = frozenset({"Grep", "Glob", "grep_search", "find_by_name"})
+AGENT_TOOLS = frozenset({"Agent", "Task"})
+
+
+def first(arguments, *keys):
+    return next((arguments[key] for key in keys if arguments.get(key) not in (None, "", [])), None)
+
+
+def call_lines(name, arguments, source):
+    """A tool call the way a chat shows it: one header naming what it acted on, then a body only
+    where there is something to read (a command, a diff, written content)."""
+    if isinstance(arguments, str):
+        info = "diff" if name == "apply_patch" else ""
+        return [f"**{name}**", "", fence(cap(arguments, MAX_RESULT_BYTES, source), info), ""]
+    arguments = arguments if isinstance(arguments, dict) else {}
+    path = first(arguments, "file_path", "path", "Path", "AbsolutePath", "target_file")
+    command = first(arguments, "command", "CommandLine", "cmd")
+    if name in SHELL_TOOLS and command:
+        if isinstance(command, list):
+            command = (command[2] if len(command) == 3 and command[1] in ("-c", "-lc")
+                       else shlex.join(str(part) for part in command))
+        workdir = first(arguments, "workdir", "working_directory", "Cwd")
+        about = first(arguments, "description", "toolSummary")
+        header = " · ".join(filter(None, [f"**{name}**", about and " ".join(str(about).split()),
+                                          workdir and f"in {inline(workdir)}"]))
+        return [header, "", fence(str(command), "sh"), ""]
+    if name in READ_TOOLS and path:
+        start = first(arguments, "offset", "StartLine")
+        end = first(arguments, "EndLine") or (start and arguments.get("limit")
+                                              and int(start) + int(arguments["limit"]) - 1)
+        where = f" · lines {start}–{end}" if start and end else f" · from line {start}" if start else ""
+        return [f"**{name}** {inline(path)}{where}", ""]
+    content = first(arguments, "content", "Content", "contents", "CodeContent")
+    if name in WRITE_TOOLS and path and content is not None:
+        suffix = Path(str(path)).suffix[1:]
+        info = suffix if suffix.isalnum() and len(suffix) <= 10 else ""
+        return [f"**{name}** {inline(path)}", "", *folded(cap(str(content), MAX_RESULT_BYTES, source), info)]
+    edits = arguments.get("edits") if isinstance(arguments.get("edits"), list) else [arguments]
+    pairs = [(first(edit, "old_string", "Target", "TargetContent", "old_str"),
+              first(edit, "new_string", "Replacement", "ReplacementContent", "new_str"))
+             for edit in edits if isinstance(edit, dict)]
+    if name in EDIT_TOOLS and path and any(old or new for old, new in pairs):
+        diff = "\n@@\n".join("\n".join([*(f"-{line}" for line in str(old).split("\n") if old),
+                                         *(f"+{line}" for line in str(new).split("\n") if new)])
+                              for old, new in pairs)
+        every = " · all occurrences" if arguments.get("replace_all") else ""
+        return [f"**{name}** {inline(path)}{every}", "",
+                fence(cap(diff, MAX_RESULT_BYTES, source), "diff"), ""]
+    pattern = first(arguments, "pattern", "Pattern", "Query", "query", "glob_pattern")
+    if name in SEARCH_TOOLS and pattern:
+        where = first(arguments, "path", "SearchPath", "SearchDirectory", "target_directory")
+        return [f"**{name}** {inline(pattern)}" + (f" in {inline(where)}" if where else ""), ""]
+    if name == "Skill" and arguments.get("skill"):
+        extra = f" · {' '.join(str(arguments['args']).split())}" if arguments.get("args") else ""
+        return [f"**Skill** {inline(arguments['skill'])}{extra}", ""]
+    if name in AGENT_TOOLS:
+        about = [str(arguments[key]) for key in ("subagent_type", "description") if arguments.get(key)]
+        prompt = str(arguments.get("prompt") or "")
+        return [" · ".join([f"**{name}**", *about]), "",
+                *(folded(cap(prompt, MAX_RESULT_BYTES, source)) if prompt.strip() else [])]
+    if name.startswith("mcp__") and name.count("__") >= 2:
+        name = ".".join(name.split("__", 2)[1:])
+    elif name == "CallMcpTool" and arguments.get("toolName"):
+        name = f"{arguments.get('server') or 'mcp'}.{arguments['toolName']}"
+        arguments = arguments.get("arguments") if isinstance(arguments.get("arguments"), dict) else {}
+    kept = {key: value for key, value in arguments.items() if key not in NOISE_KEYS}
+    if not kept:
+        return [f"**{name}**", ""]
+    compact = json.dumps(kept, ensure_ascii=False)
+    if len(compact) <= 160:
+        return [f"**{name}** {inline(compact)}", ""]
+    whole = json.dumps(kept, indent=1, ensure_ascii=False)
+    return [f"**{name}**", "", fence(cap(whole, MAX_RESULT_BYTES, source), "json"), ""]
+
+
+def result_lines(text, label, source):
+    """Tool output: a label only when it is an error or cannot sit beside its call."""
+    text = cap(text, MAX_RESULT_BYTES, source)
+    head = [f"**{label}**", ""] if label else []
+    return head + (["_(no output)_", ""] if not text.strip() else folded(text))
+
+
 NEEDS_QUOTE = re.compile(r"^$|^[-?:,\[\]{}#&*!|>'\"%@`]|: |:$| #")
 
 
@@ -201,14 +321,33 @@ TOC_START = "<!-- flo-toc -->"
 TOC_END = "<!-- /flo-toc -->"
 TOC_LEAD = 7                       # the block's own lines above the first row
 TURN_HEADING = re.compile(r"^### (you|[a-z-]+) · (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def fenced_lines(lines):
+    """Indexes of the lines inside a code fence, or None when a fence never closes."""
+    inside, opener = set(), None
+    for index, line in enumerate(lines):
+        found = FENCE.match(line)
+        if opener is None:
+            opener = found.group(1) if found else None
+            continue
+        inside.add(index)
+        run = found.group(1) if found else ""
+        if run[:1] == opener[0] and len(run) >= len(opener) and not line[found.end():].strip():
+            opener = None
+    return inside if opener is None else None
 
 
 def turn_ranges(lines):
     """(label, first line, last line) per turn, 1-based and inclusive. A turn runs up to the next
     one, so its tool calls, results and thinking all sit inside its range. Only real turn headings
-    count: an agent's own `### Decisions` is prose, and the timestamp is what tells them apart."""
-    marks = [(i, found.group(1), found.group(2))
-             for i, line in enumerate(lines) if (found := TURN_HEADING.match(line))]
+    count: an agent's own `### Decisions` is prose, and the timestamp is what tells them apart. A
+    heading inside a fence is tool output (flo's own sessions `sed` session files), unless a fence
+    never closes: then every heading counts, rather than losing every turn after it."""
+    inside = fenced_lines(lines) or set()
+    marks = [(i, found.group(1), found.group(2)) for i, line in enumerate(lines)
+             if i not in inside and (found := TURN_HEADING.match(line))]
     return [(f"{role} · {stamp}", at + 1, marks[index + 1][0] if index + 1 < len(marks) else len(lines))
             for index, (at, role, stamp) in enumerate(marks)]
 
@@ -264,23 +403,36 @@ def render(session, summary, title=None):
         "## Transcript",
         "",
     ]
+    # A result is written beside the call it answers, so parallel calls do not read as N calls and
+    # then N results. An agent that gives no ids keeps transcript order.
+    answers = {turn.call_id: turn for turn in session.turns
+               if turn.role in ("result", "error") and turn.call_id}
+    asked = {turn.call_id for turn in session.turns if turn.role == "call" and turn.call_id}
+    section = None
     for turn in session.turns:
+        if turn.role in ("result", "error") and turn.call_id in asked:
+            continue
         stamp = local_time(turn.timestamp).strftime("%Y-%m-%d %H:%M")
-        text = turn.text
-        if len(text.encode()) > MAX_RESULT_BYTES:
-            text = (text.encode()[:MAX_RESULT_BYTES].decode(errors="ignore")
-                    + f"\n[cut at {MAX_RESULT_BYTES // 1024} KB, full text in {session.source}]")
         if turn.role == "you":
-            lines += [f"### you · {stamp}", "", record.quote(text), ""]
-        elif turn.role == "agent":
-            lines += [f"### {session.agent} · {stamp}", "", text, ""]
+            lines += [f"### you · {stamp}", "", record.quote(cap(turn.text, MAX_TEXT_BYTES, session.source)), ""]
+            section = "you"
+            continue
+        if turn.role == "agent" or section != "agent":
+            lines += [f"### {session.agent} · {stamp}", ""]
+            section = "agent"
+        if turn.role == "agent":
+            lines += [cap(turn.text, MAX_TEXT_BYTES, session.source), ""]
         elif turn.role == "think":
-            lines += ["<details><summary>thinking</summary>", "", text, "", "</details>", ""]
+            lines += ["<details><summary>thinking</summary>", "",
+                      cap(turn.text, MAX_TEXT_BYTES, session.source), "", "</details>", ""]
         elif turn.role == "call":
-            name, _, arguments = text.partition("\n")
-            lines += [f"**call** `{name}`", "", fence(arguments, "json"), ""]
+            lines += call_lines(turn.text, turn.arguments, session.source)
+            answer = answers.get(turn.call_id) if turn.call_id else None
+            if answer:
+                lines += result_lines(answer.text, "error" if answer.role == "error" else None,
+                                      session.source)
         else:
-            lines += [f"**{turn.role}**", "", fence(text or "(no output)"), ""]
+            lines += result_lines(turn.text, turn.role, session.source)
     # One list entry can hold many lines (a quoted prompt, a fence), so the file's real lines are
     # what the index must count: join first, then number. Redaction runs before the index is built,
     # because collapsing a key block changes how many lines there are to count.
