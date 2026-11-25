@@ -678,6 +678,8 @@ def replace_summary(text, summary, title):
     """Swaps the summary and title of a transcript flo already wrote, leaving the turns alone. Used
     when the source transcript is gone, so re-rendering is impossible."""
     text = re.sub(r"^# .*$", lambda _: f"# {title}", text, count=1, flags=re.M)
-    return re.sub(r"(^## Summary\n\n)(.*?)(\n\n(?=## |<!-- flo-toc -->))",
+    text = re.sub(r"(^## Summary\n\n)(.*?)(\n\n(?=## |<!-- flo-toc -->))",
                   lambda found: found.group(1) + summary.strip() + found.group(3),
                   text, count=1, flags=re.S | re.M)
+    # The summary sits above the turns, so a longer one moves every range.
+    return "\n".join(with_toc(text.rstrip("\n").split("\n"))) + "\n"

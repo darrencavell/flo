@@ -950,6 +950,16 @@ class Summaries(AgentRoots):
         self.assertIn("### you · 2026-10-18 10:00", out)
         self.assertEqual(out.count("## Summary"), 1)
 
+    def test_a_longer_summary_keeps_every_turn_range_on_its_heading(self):
+        out = sync.replace_summary(self.only_session().read_text(),
+                                   "Line one.\n\n**Decisions**\n- a\n- b", "A new title")
+        lines = out.split("\n")
+        for _, start, _ in sync.turn_ranges(lines):
+            self.assertTrue(lines[start - 1].startswith("### "), lines[start - 1])
+        rows = re.findall(r"^\| (\d+)–\d+ \| (.*?) \|$", out, re.M)
+        self.assertEqual([lines[int(start) - 1] for start, _ in rows],
+                         [f"### {label}" for _, label in rows])
+
     def test_an_unsummarised_session_waits_rather_than_being_called_twice(self):
         with mocked_model(None):
             with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
