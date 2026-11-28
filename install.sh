@@ -69,7 +69,10 @@ if [ -e "$RCFILE" ] && [ -w "$RCFILE" ] && grep -q "flo cli" "$RCFILE"; then
 fi
 
 # Every Claude session reads BRAIN.md, so it knows to run `flo brief` when something is named.
-replace_block "$HOME/.claude/CLAUDE.md" "flo brain" "@$REPO/BRAIN.md"
+# Home-relative, not $REPO: CLAUDE.md may be a symlink into a dotfiles repo shared by machines
+# whose usernames differ, and this block is written through the link into the committed file.
+# Equivalent to $REPO, which the check above pins to $HOME/Documents/flo.
+replace_block "$HOME/.claude/CLAUDE.md" "flo brain" "@~/Documents/flo/BRAIN.md"
 echo "ok    BRAIN.md imported from ~/.claude/CLAUDE.md"
 
 # --- Claude Code hook -----------------------------------------------------------------------------
