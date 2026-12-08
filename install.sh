@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets flo up on this machine. Idempotent: safe to rerun after any change to the repo.
-#   git clone git@github.com:darrencavell/flo.git ~/Documents/flo && ~/Documents/flo/install.sh
+#   git clone https://github.com/darrencavell/flo.git ~/Documents/flo && ~/Documents/flo/install.sh
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
