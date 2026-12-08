@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from helpers import (make_repo, git, touch_sessions, transcript_line, configured, RepoTest, AgentRoots)  # noqa: E402
-from flo import record, sync  # noqa: E402
+from flo import record, render, sync  # noqa: E402
 
 
 # --- naming -----------------------------------------------------------------------------------
@@ -29,7 +29,7 @@ class Naming(RepoTest):
 
     def test_folder_name_puts_the_date_first_and_the_id_last(self):
         name = record.folder_name("Redaction and flat folders",
-                                  sync.local_time("2026-11-09T10:00:00+07:00"), "a3f9c1b2-dead")
+                                  render.local_time("2026-11-09T10:00:00+07:00"), "a3f9c1b2-dead")
         self.assertEqual(name, "20261109-100000-redaction-and-flat-folders-a3f9c1b2")
         found = record.FOLDER.match(name)
         self.assertEqual((found.group(1), found.group(2), found.group(3), found.group(4)),
@@ -41,20 +41,20 @@ class Naming(RepoTest):
                          ("20261109", None, "redaction-and-flat-folders", "a3f9c1b2"))
 
     def test_an_untitled_session_still_gets_a_name(self):
-        name = record.folder_name("", sync.local_time("2026-11-09T10:00:00+07:00"), "abcdefgh")
+        name = record.folder_name("", render.local_time("2026-11-09T10:00:00+07:00"), "abcdefgh")
         self.assertEqual(name, "20261109-100000-session-abcdefgh")
 
     def test_folders_sort_chronologically(self):
         """Date-first is the point of the rename: `ls` is a timeline."""
-        when = sync.local_time("2026-11-09T10:00:00+07:00")
+        when = render.local_time("2026-11-09T10:00:00+07:00")
         names = [record.folder_name("b topic", when, "11111111"),
-                 record.folder_name("a topic", sync.local_time("2026-12-01T10:00:00+07:00"),
+                 record.folder_name("a topic", render.local_time("2026-12-01T10:00:00+07:00"),
                                     "22222222")]
         self.assertEqual(sorted(names)[-1][:8], "20261201")
 
     def test_folders_on_one_day_sort_by_start_time(self):
-        late = record.folder_name("a topic", sync.local_time("2026-11-09T21:05:09+07:00"), "11111111")
-        early = record.folder_name("z topic", sync.local_time("2026-11-09T08:30:00+07:00"), "22222222")
+        late = record.folder_name("a topic", render.local_time("2026-11-09T21:05:09+07:00"), "11111111")
+        early = record.folder_name("z topic", render.local_time("2026-11-09T08:30:00+07:00"), "22222222")
         self.assertEqual(sorted([late, early]), [early, late])
         self.assertEqual(early, "20261109-083000-z-topic-22222222")
 

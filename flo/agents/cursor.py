@@ -15,8 +15,12 @@ from pathlib import Path
 from . import Session, Turn, bare_ui_command
 
 NAME = "cursor"
-BINARY = "cursor-agent"
 PROJECTS = Path.home() / ".cursor" / "projects"
+# The cursor-agent CLI's names, then the IDE agent's. The lowercase ones are inferred, not seen in a
+# fixture; a name filed under the wrong agent changes nothing, since lookup spans every agent.
+TOOLS = {"Shell": "shell", "ReadFile": "read", "StrReplace": "edit", "Grep": "search",
+         "Glob": "search", "Task": "agent", "read_file": "read", "write_file": "write",
+         "edit_file": "edit", "grep_search": "search"}
 TIMESTAMP_TAG = re.compile(r"<timestamp>(.*?)</timestamp>", re.S)
 QUERY_TAG = re.compile(r"<user_query>(.*?)</user_query>", re.S)
 
@@ -121,52 +125,8 @@ def read_session(path):
     return session
 
 
-# --- running ---------------------------------------------------------------------------------
-
-def run_command(prompt, write, model, resume, add_dirs):
-    """Read-only comes from Cursor's ask mode. A write call gets --force, the y/N before it being
-    flo's gate."""
-    command = ["cursor-agent", "-p", "--trust", "--output-format", "stream-json"]
-    command += ["--force"] if write else ["--mode", "ask"]
-    if model:
-        command += ["--model", model]
-    if resume:
-        command += ["--resume", resume]
-    for directory in add_dirs:
-        command += ["--add-dir", directory]   # repeated, unlike claude's
-    return command + [prompt]
-
+# --- summaries -----------------------------------------------------------------------------
 
 def summary_command(prompt, model):
     command = ["cursor-agent", "-p", "--trust", "--mode", "ask", "--output-format", "text"]
     return command + (["--model", model] if model else []) + [prompt]
-
-
-def stream_lines(event, state):
-    """(role, text) pairs for one cursor-agent stream-json event. Thinking arrives as deltas and is
-    printed once it completes; a tool call prints when it starts and its result when it completes."""
-    kind, subtype = event.get("type"), event.get("subtype")
-    if kind == "system" and subtype == "init":
-        return [("flo", f"session {event.get('session_id')} · model {event.get('model')} · "
-                        f"cwd {event.get('cwd')}")]
-    if kind == "thinking":
-        if subtype == "delta":
-            state["thinking"] = state.get("thinking", "") + (event.get("text") or "")
-            return []
-        text, state["thinking"] = state.get("thinking", "").strip(), ""
-        return [("think", text)] if text else []
-    if kind == "tool_call":
-        name, call = next(iter((event.get("tool_call") or {}).items()), ("tool", {}))
-        name = name.removesuffix("ToolCall")
-        if subtype == "started":
-            arguments = json.dumps(call.get("args") or {}, indent=1, ensure_ascii=False)
-            return [("call", f"{name}\n{arguments}")]
-        result = call.get("result") or {}
-        role = "error" if "error" in result else "result"
-        body = json.dumps(result.get("error") or result.get("success") or result,
-                          indent=1, ensure_ascii=False)
-        return [(role, f"{name}\n{body}")]
-    if kind == "assistant":
-        return [("agent", b["text"].strip()) for b in (event.get("message") or {}).get("content") or []
-                if b.get("type") == "text" and b.get("text", "").strip()]
-    return []

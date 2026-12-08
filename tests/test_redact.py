@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from flo import agents, record, redact, sync  # noqa: E402
+from flo import agents, record, redact, render  # noqa: E402
 
 
 # --- redaction --------------------------------------------------------------------------------
@@ -182,7 +182,7 @@ class Redaction(unittest.TestCase):
             agent="claude", session_id="s1", source=Path("/tmp/s1.jsonl"), cwd="/tmp",
             turns=[agents.Turn(role="you", timestamp="2026-11-08T10:00:00+07:00",
                                text='export TOKEN="ghp_' + "a" * 36 + '"')])
-        out = sync.render(session, "A summary.")
+        out = render.render(session, "A summary.")
         self.assertNotIn("ghp_" + "a" * 36, out)
         self.assertIn("[REDACTED:github-token]", out)
         for first, last in re.findall(r"^\| (\d+)–(\d+) \|", out, re.M):
@@ -194,9 +194,9 @@ class Redaction(unittest.TestCase):
             agent="claude", session_id="aaaaaaaa-1111", source=Path("/tmp/s.jsonl"),
             turns=[agents.Turn(role="you", timestamp="2026-11-08T10:00:00+07:00",
                                text='export GITHUB_TOKEN="ghp_' + "a" * 36 + '"')])
-        title = sync.session_title(session)
+        title = render.session_title(session)
         self.assertNotIn("ghp_" + "a" * 36, title)
-        name = record.folder_name(title, sync.local_time(session.started), session.session_id)
+        name = record.folder_name(title, render.local_time(session.started), session.session_id)
         self.assertNotIn("ghp_" + "a" * 36, name)
 
 

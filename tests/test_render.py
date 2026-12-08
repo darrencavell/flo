@@ -1,4 +1,5 @@
 """How a session is written: frontmatter, the turn table, and the transcript."""
+import ast
 import re
 import subprocess
 import tempfile
@@ -6,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from helpers import transcript_line, AgentRoots  # noqa: E402
-from flo import agents, record, sync  # noqa: E402
+from flo import agents, record, render, sync  # noqa: E402
 from flo.agents import claude  # noqa: E402
 
 
@@ -25,16 +26,16 @@ class Frontmatter(AgentRoots):
                 self.assertFalse(value.strip() == "-", line)
 
     def test_real_values_are_left_bare(self):
-        self.assertEqual(sync.yaml_value("PROJ-9"), "PROJ-9")
-        self.assertEqual(sync.yaml_value("/Users/x/repo"), "/Users/x/repo")
-        self.assertEqual(sync.yaml_value("2026-11-08T10:00:00+07:00"), "2026-11-08T10:00:00+07:00")
-        self.assertEqual(sync.yaml_value("-"), '"-"')
-        self.assertEqual(sync.yaml_value(""), '""')
-        self.assertEqual(sync.yaml_value("feature: new"), '"feature: new"')
-        self.assertEqual(sync.yaml_value('say "hi"'), 'say "hi"',
+        self.assertEqual(render.yaml_value("PROJ-9"), "PROJ-9")
+        self.assertEqual(render.yaml_value("/Users/x/repo"), "/Users/x/repo")
+        self.assertEqual(render.yaml_value("2026-11-08T10:00:00+07:00"), "2026-11-08T10:00:00+07:00")
+        self.assertEqual(render.yaml_value("-"), '"-"')
+        self.assertEqual(render.yaml_value(""), '""')
+        self.assertEqual(render.yaml_value("feature: new"), '"feature: new"')
+        self.assertEqual(render.yaml_value('say "hi"'), 'say "hi"',
                          "a quote inside a plain scalar needs no escaping")
-        self.assertEqual(sync.yaml_value('"quoted"'), '"\\"quoted\\""')
-        self.assertEqual(sync.yaml_value("*star"), '"*star"')
+        self.assertEqual(render.yaml_value('"quoted"'), '"\\"quoted\\""')
+        self.assertEqual(render.yaml_value("*star"), '"*star"')
 
     def test_the_routing_keys_are_gone(self):
         """`chat:` and `thread:` described a grouping that no longer exists."""
@@ -88,7 +89,7 @@ class Toc(AgentRoots):
             self.assertEqual(lines[start - 1], f"### {label}")
             self.assertLessEqual(end, len(lines))
             inside = lines[start:end]
-            self.assertFalse([line for line in inside if sync.TURN_HEADING.match(line)],
+            self.assertFalse([line for line in inside if render.TURN_HEADING.match(line)],
                              f"{label} swallowed another turn")
         self.assertEqual([r[0] for r in rows[1:]], [r[1] + 1 for r in rows[:-1]])
         self.assertEqual(rows[-1][1], len(lines))
@@ -112,40 +113,40 @@ class Toc(AgentRoots):
         self.assertLess(text.index("## Summary"), text.index("## Turns"))
         self.assertLess(text.index("## Turns"), text.index("## Transcript"))
         lines = text.splitlines()
-        self.assertEqual(sync.with_toc(lines), lines, "re-rendering must not stack a second block")
-        self.assertNotIn(sync.TOC_START, "\n".join(sync.strip_toc(lines)))
+        self.assertEqual(render.with_toc(lines), lines, "re-rendering must not stack a second block")
+        self.assertNotIn(render.TOC_START, "\n".join(render.strip_toc(lines)))
 
     def test_a_session_with_no_turns_gets_no_block(self):
         lines = ["---", "---", "", "# t", "", "## Summary", "", "x", "", "## Transcript", ""]
-        self.assertEqual(sync.with_toc(lines), lines)
+        self.assertEqual(render.with_toc(lines), lines)
 
     def test_the_summary_is_still_found_with_a_block_in_the_way(self):
         self.long_session()
         sync.sync(quiet=True)
         path = self.only_session()
-        self.assertEqual(sync.existing_summary(path), record.SUMMARY_PENDING)
+        self.assertEqual(render.existing_summary(path), record.SUMMARY_PENDING)
         path.write_text(path.read_text().replace(record.SUMMARY_PENDING, "It was a header mismatch."))
-        self.assertEqual(sync.existing_summary(path), "It was a header mismatch.")
+        self.assertEqual(render.existing_summary(path), "It was a header mismatch.")
 
 
     def test_a_turn_heading_inside_tool_output_does_not_split_the_turn(self):
         """A `sed -n` of a session.md is ordinary tool output in flo's own sessions."""
         lines = ["## Transcript", "", "### you · 2026-10-18 10:00", "", "> show it", "",
                  "### claude · 2026-10-18 10:01", "", "```", "### you · 2026-10-18 10:03", "```"]
-        self.assertEqual([label for label, _, _ in sync.turn_ranges(lines)],
+        self.assertEqual([label for label, _, _ in render.turn_ranges(lines)],
                          ["you · 2026-10-18 10:00", "claude · 2026-10-18 10:01"])
 
     def test_an_unbalanced_fence_falls_back_to_counting_every_heading(self):
         lines = ["### you · 2026-10-18 10:00", "", "```", "half a fence", "",
                  "### claude · 2026-10-18 10:01", "", "Done."]
-        self.assertEqual(len(sync.turn_ranges(lines)), 2)
+        self.assertEqual(len(render.turn_ranges(lines)), 2)
 
 
 class Rendering(AgentRoots):
     def render(self, records):
         path = self.write_session("aaaaaaaa-1111", [
             transcript_line("user", "2026-10-18T03:00:00Z", "go"), *records])
-        return sync.render(claude.read_session(path), "s")
+        return render.render(claude.read_session(path), "s")
 
     def calls(self, *calls, at="2026-10-18T03:00:01Z"):
         return transcript_line("assistant", at, [
@@ -184,7 +185,7 @@ class Rendering(AgentRoots):
             agents.Turn("call", "run_command", "2026-10-18T03:00:01Z", "1:0", {
                 "CommandLine": "git status", "WaitMsBeforeAsync": 10000, "BypassSandbox": True,
                 "toolSummary": "Check the tree"})])
-        text = sync.render(session, "s")
+        text = render.render(session, "s")
         self.assertIn("**run_command** · Check the tree\n\n```sh\ngit status\n```", text)
         for noise in ("WaitMsBeforeAsync", "BypassSandbox", "toolSummary", "10000"):
             self.assertNotIn(noise, text)
@@ -222,7 +223,7 @@ class Rendering(AgentRoots):
             transcript_line("user", "2026-10-18T03:00:00Z", prompt),
             self.calls(("t1", "Bash", {"command": "cat big"})),
             self.results(("t1", "o" * 20_000))])
-        text = sync.render(claude.read_session(path), "s")
+        text = render.render(claude.read_session(path), "s")
         self.assertIn(prompt, text)
         self.assertIn("[cut at 16 KB, full text in", text)
         self.assertNotIn("o" * 17_000, text)
@@ -248,7 +249,7 @@ class Rendering(AgentRoots):
             agents.Turn("call", "shell", "2026-10-18T03:00:01Z", "", {"command": ["pwd"]}),
             agents.Turn("result", "README.md", "2026-10-18T03:00:02Z"),
             agents.Turn("result", "/Users/x", "2026-10-18T03:00:02Z")])
-        self.assertInOrder(sync.render(session, "s"), "```sh\nls\n```", "```sh\npwd\n```",
+        self.assertInOrder(render.render(session, "s"), "```sh\nls\n```", "```sh\npwd\n```",
                            "**result**", "README.md", "**result**", "/Users/x")
 
     def test_tool_calls_before_any_reply_get_the_agent_heading(self):
@@ -257,7 +258,7 @@ class Rendering(AgentRoots):
                             transcript_line("assistant", "2026-10-18T03:00:03Z",
                                             [{"type": "text", "text": "Done."}])])
         lines = text.split("\n")
-        rows = sync.turn_ranges(lines)
+        rows = render.turn_ranges(lines)
         self.assertEqual([label for label, _, _ in rows][:2],
                          ["you · 2026-10-18 10:00", "claude · 2026-10-18 10:00"])
         you = "\n".join(lines[rows[0][1] - 1:rows[0][2]])
@@ -273,16 +274,16 @@ class Rendering(AgentRoots):
                         self.results((f"t{n}", output))]
         text = self.render(records)
         lines = text.split("\n")
-        rows = sync.turn_ranges(lines)
+        rows = render.turn_ranges(lines)
         self.assertGreater(len(rows), 3)
         for _, start, end in rows:
-            self.assertLessEqual(end - start, sync.TURN_LINES + 60)
+            self.assertLessEqual(end - start, render.TURN_LINES + 60)
         for _, start, _ in rows[2:]:
             self.assertTrue(lines[start + 1].startswith("**Bash**"), "a split lands on a call")
 
     def test_the_turn_table_says_how_to_list_one_turns_calls(self):
         self.render([self.calls(("t1", "Bash", {"command": "ls"}))])
-        text = sync.render(claude.read_session(self.projects / "-Users-x" / "aaaaaaaa-1111.jsonl"), "s")
+        text = render.render(claude.read_session(self.projects / "-Users-x" / "aaaaaaaa-1111.jsonl"), "s")
         self.assertIn("awk 'NR>=<first> && NR<=<last> && /^\\*\\*/ {print NR\": \"$0}'", text)
 
     def test_backticks_in_commands_paths_and_output_stay_contained(self):
@@ -291,7 +292,7 @@ class Rendering(AgentRoots):
             self.results(("t1", "```\n### you · 2026-10-18 10:09\n```"), ("t2", "x")),
             transcript_line("assistant", "2026-10-18T03:00:03Z", [{"type": "text", "text": "Done."}])])
         self.assertIn("**Read** ``a`b.md``", text)
-        labels = [label for label, _, _ in sync.turn_ranges(text.split("\n"))]
+        labels = [label for label, _, _ in render.turn_ranges(text.split("\n"))]
         self.assertEqual(labels, ["you · 2026-10-18 10:00", "claude · 2026-10-18 10:00",
                                   "claude · 2026-10-18 10:00"])
 
@@ -303,9 +304,21 @@ class Rendering(AgentRoots):
         text = self.render([self.calls(("t1", "Bash", {"command": "ls"})), self.results(("t1", "x"))])
         for body, summary in ((old, "Old summary."), (text, "s")):
             path = Path(tempfile.mkdtemp()) / "session.md"
-            path.write_text("\n".join(sync.with_toc(body.split("\n"))))
-            self.assertEqual(sync.existing_summary(path), summary)
-            self.assertEqual(sync.recorded_session(path).prompts, ["### you · "])
+            path.write_text("\n".join(render.with_toc(body.split("\n"))))
+            self.assertEqual(render.existing_summary(path), summary)
+            self.assertEqual(render.recorded_session(path).prompts, ["### you · "])
+
+
+
+class RenderStaysPure(unittest.TestCase):
+    def test_render_knows_nothing_of_state_git_or_models(self):
+        """How a session.md looks must not depend on the sync state, the lock, git or a model call:
+        render.py imports only what turns a session into text."""
+        tree = ast.parse(Path(render.__file__).read_text())
+        imported = {alias.name for node in ast.walk(tree)
+                    if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+        self.assertLessEqual(imported, {"datetime", "json", "re", "shlex", "Path",
+                                        "agents", "record", "redact"})
 
 
 if __name__ == "__main__":

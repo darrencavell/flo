@@ -134,7 +134,9 @@ The code repo:
 
 ```
 bin/flo                         launcher
-flo/                            the code (stdlib Python): cli, config, record, sync, redact
+flo/                            the code (stdlib Python): cli, config, record (the archive),
+                                sync (capture), render (the session.md format),
+                                summary (model calls), redact
 flo/agents/                     one module per agent: claude, cursor, codex, antigravity
 tests/                          python3 -m unittest discover -s tests;
                                 tests/install_roundtrip.sh for the two scripts below

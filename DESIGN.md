@@ -208,9 +208,10 @@ Everything that knows one agent lives in one module under `flo/agents/`:
 | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | none; the daily pass catches it |
 | `antigravity` | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` | `Stop` in `~/.gemini/config/hooks.json` → same |
 
-A module exposes `NAME`, `transcript_paths()`, `owns(path)`, `read_session(path)`, and
-`summary_command()` for the one model call flo still makes. Adding an agent is one module plus its
-entry in `agents.ALL`.
+A module exposes `NAME`, `transcript_paths()`, `owns(path)`, `read_session(path)`, `TOOLS` (its
+tool names, each mapped to shell, read, write, edit, search or agent, which is what decides how a
+call renders), and `summary_command()` for the one model call flo still makes. Adding an agent is
+one module plus its entry in `agents.ALL`.
 
 Cursor's transcript has prompts, replies and tool calls but no tool results, no per-turn times and
 no cwd. Times come from the `<timestamp>` tag Cursor puts on each prompt; the cwd is rebuilt from
@@ -271,7 +272,7 @@ A transcript is a verbatim record of a terminal, so on a bad day it carries an A
 or a token echoed by a CLI. The records outlive the laptop and get pushed to a remote, so a secret
 in one is a leak whether the remote is public or not.
 
-**Redaction happens at render time, not push time.** `sync.render()` is the single funnel every
+**Redaction happens at render time, not push time.** `render.render()` is the single funnel every
 transcript passes through, so the value never reaches disk inside the data repo. Scrubbing later
 would be too late: by then the secret is in a commit, and removing it means rewriting every SHA
 after it. Summaries are derived from the written file, so they inherit it; `session_title()` scrubs

@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # flo renders timestamps, and names folders, in the machine's local time. The fixtures' expected
 # output was written at UTC+7, so pin that zone here rather than make every expectation zone-aware:
@@ -21,7 +22,7 @@ os.environ["TZ"] = "Etc/GMT-7"
 time.tzset()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from flo import cli, record, sync  # noqa: E402
+from flo import cli, record, summary  # noqa: E402
 from flo.agents import antigravity, claude, codex, cursor  # noqa: E402
 
 
@@ -130,23 +131,16 @@ class AgentRoots(RepoTest):
 
 @contextlib.contextmanager
 def mocked_model(answer):
-    saved = sync.call_model
-    sync.call_model = lambda prompt, model: answer
-    try:
+    with mock.patch.object(summary, "call_model", lambda prompt, model: answer):
         yield
-    finally:
-        sync.call_model = saved
 
 
 @contextlib.contextmanager
 def mocked_clock(offset):
     """Moves time forward, so a session counts as finished without the test sleeping."""
-    saved = sync.time.time
-    sync.time.time = lambda: saved() + offset
-    try:
+    now = summary.time.time
+    with mock.patch.object(summary.time, "time", lambda: now() + offset):
         yield
-    finally:
-        sync.time.time = saved
 
 
 # --- the command line -------------------------------------------------------------------------

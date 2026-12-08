@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, record, redact, sync
+from . import config, record, redact, summary, sync
 
 
 def die(message):
@@ -183,7 +183,7 @@ def cmd_sync(args):
         die("pick one: --daily or --backfill")
     if "--daily" in args:
         sync.sync(quiet=quiet)
-        sync.summarise(quiet=quiet)
+        summary.summarise(quiet=quiet)
     elif "--backfill" in args:
         synced = sync.sync(quiet=quiet)
         if not quiet:

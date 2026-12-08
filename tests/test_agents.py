@@ -186,5 +186,32 @@ class Antigravity(AgentRoots):
         self.assertNotIn("antigravity", agents.runnable_names())
 
 
+
+class ToolRoles(unittest.TestCase):
+    """Each agent lists its own tool names; rendering looks them up across all of them."""
+
+    def test_every_name_keeps_the_role_it_had(self):
+        expected = {
+            "shell": {"Bash", "Shell", "run_command", "shell", "exec_command"},
+            "read": {"Read", "ReadFile", "read_file", "view_file"},
+            "write": {"Write", "write_file", "write_to_file"},
+            "edit": {"Edit", "MultiEdit", "StrReplace", "edit_file", "replace_file_content"},
+            "search": {"Grep", "Glob", "grep_search", "find_by_name"},
+            "agent": {"Agent", "Task"},
+        }
+        found = {role: {name for name, r in agents.TOOL_ROLES.items() if r == role}
+                 for role in agents.ROLES}
+        self.assertEqual(found, expected)
+
+    def test_a_name_with_two_meanings_is_refused(self):
+        one = type("A", (), {"NAME": "a", "TOOLS": {"run": "shell"}})
+        two = type("B", (), {"NAME": "b", "TOOLS": {"run": "read"}})
+        with self.assertRaises(AssertionError):
+            agents.tool_roles([one, two])
+
+    def test_an_unknown_tool_has_no_role(self):
+        self.assertIsNone(agents.tool_role("SomeMcpTool"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,9 @@ from urllib.parse import unquote, urlparse
 from . import Session, Turn, bare_ui_command
 
 NAME = "antigravity"
+# Antigravity's tool names; read_file and run_command are seen in a fixture, the rest are inferred.
+TOOLS = {"run_command": "shell", "read_file": "read", "view_file": "read", "write_to_file": "write",
+         "replace_file_content": "edit", "grep_search": "search", "find_by_name": "search"}
 RUNNABLE = False
 HOME = Path.home() / ".gemini" / "antigravity-cli"
 BRAIN = HOME / "brain"

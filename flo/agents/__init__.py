@@ -2,8 +2,9 @@
 
 Every module exposes:
   NAME, transcript_paths(), owns(path), read_session(path)    capture: flo sync
-  BINARY, run_command(), stream_lines(), summary_command()    running: flo "..." and summaries
-A module without the second group sets RUNNABLE = False and is capture only.
+  TOOLS                                                       its tool names, by what they do
+  summary_command(prompt, model)                              summaries: flo sync --daily
+A module that cannot run a summary sets RUNNABLE = False and is capture only.
 """
 import re
 from dataclasses import dataclass, field
@@ -84,3 +85,27 @@ def runnable_names():
 
 def owner_of(path):
     return next((agent for agent in ALL if agent.owns(Path(path))), None)
+
+
+# What a tool does, by name, so a session renders a shell call as a command and an edit as a diff.
+# Each agent lists its own names; a name is looked up across all of them, so two agents may share
+# one, but never with two different meanings.
+ROLES = ("shell", "read", "write", "edit", "search", "agent")
+
+
+def tool_roles(modules=None):
+    found = {}
+    for agent in modules or ALL:
+        for name, role in getattr(agent, "TOOLS", {}).items():
+            assert role in ROLES, f"{agent.NAME}: {name} has unknown role {role}"
+            assert found.setdefault(name, role) == role, f"{name} means two things"
+            found[name] = role
+    return found
+
+
+TOOL_ROLES = tool_roles()
+
+
+def tool_role(name):
+    """shell, read, write, edit, search or agent; None for any other tool."""
+    return TOOL_ROLES.get(name)

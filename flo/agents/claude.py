@@ -1,4 +1,4 @@
-"""Claude Code: transcripts in ~/.claude/projects/<cwd-slug>/<session>.jsonl, and `claude -p`."""
+"""Claude Code: transcripts in ~/.claude/projects/<cwd-slug>/<session>.jsonl, and `claude -p` for summaries."""
 import json
 import re
 from pathlib import Path
@@ -6,10 +6,10 @@ from pathlib import Path
 from . import Session, Turn, is_ui_command
 
 NAME = "claude"
-BINARY = "claude"
 PROJECTS = Path.home() / ".claude" / "projects"
-READ_TOOLS = "Read,Grep,Glob,Bash"
-WRITE_TOOLS = READ_TOOLS + ",Edit,Write"
+# Claude Code's built-in tools.
+TOOLS = {"Bash": "shell", "Read": "read", "Write": "write", "Edit": "edit", "MultiEdit": "edit",
+         "Grep": "search", "Glob": "search", "Agent": "agent", "Task": "agent"}
 
 COMMAND_TAGS = re.compile(
     r"<command-name>([^<]+)</command-name>\s*(?:<command-message>[^<]*</command-message>\s*)?"
@@ -104,60 +104,8 @@ def read_session(path):
     return session
 
 
-# --- running ---------------------------------------------------------------------------------
-
-def run_command(prompt, write, model, resume, add_dirs):
-    """Read-only comes from the tool list (no Edit/Write), not from an instruction, and from loading
-    no MCP servers: --tools only limits built-in tools, and an MCP tool can write (post to Lark,
-    edit a Jira issue). Permission mode "auto" keeps Claude Code's own classifier in play."""
-    command = ["claude", "-p", prompt, "--permission-mode", "auto",
-               "--tools", WRITE_TOOLS if write else READ_TOOLS,
-               "--output-format", "stream-json", "--verbose"]
-    if not write:
-        command += ["--strict-mcp-config"]   # with no --mcp-config: no MCP servers at all
-    if model:
-        command += ["--model", model]
-    if resume:
-        command += ["--resume", resume]
-    if add_dirs:
-        command += ["--add-dir", *add_dirs]   # one flag, many values: a repeated flag keeps only the last
-    return command
-
+# --- summaries -----------------------------------------------------------------------------
 
 def summary_command(prompt, model):
     command = ["claude", "-p", prompt, "--tools", "", "--no-session-persistence"]
     return command + (["--model", model] if model else [])
-
-
-def tool_arguments(arguments):
-    return "\n".join(f"  {key}: {value if isinstance(value, str) else json.dumps(value)}"
-                     for key, value in (arguments or {}).items())
-
-
-def stream_lines(event, state):
-    """(role, text) pairs for one stream-json event, untruncated. `state` carries tool names across
-    events, so a result can say which tool it came from."""
-    kind = event.get("type")
-    if kind == "system" and event.get("subtype") == "init":
-        return [("flo", f"session {event.get('session_id')} · model {event.get('model')} · "
-                        f"{len(event.get('tools') or [])} tools · cwd {event.get('cwd')}")]
-    if kind not in ("assistant", "user"):
-        return []
-    tool_names = state.setdefault("tool_names", {})
-    lines = []
-    for block in (event.get("message") or {}).get("content") or []:
-        block_type = block.get("type")
-        if block_type == "text" and block.get("text", "").strip() and kind == "assistant":
-            lines.append(("agent", block["text"].strip()))
-        elif block_type == "thinking" and block.get("thinking", "").strip():
-            lines.append(("think", block["thinking"].strip()))
-        elif block_type == "tool_use":
-            tool_names[block.get("id")] = block.get("name")
-            arguments = tool_arguments(block.get("input"))
-            lines.append(("call", block.get("name") + (f"\n{arguments}" if arguments else "")))
-        elif block_type == "tool_result":
-            name = tool_names.get(block.get("tool_use_id"), "tool")
-            body = block_text(block.get("content"))
-            role = "error" if block.get("is_error") else "result"
-            lines.append((role, name + (f"\n{body}" if body else " (no output)")))
-    return lines

@@ -9,6 +9,9 @@ from pathlib import Path
 from . import Session, Turn, bare_ui_command
 
 NAME = "codex"
+# `shell` in older rollouts, `exec_command` in newer ones. apply_patch takes a raw patch string,
+# which render.call_lines() shows as a diff.
+TOOLS = {"shell": "shell", "exec_command": "shell"}
 RUNNABLE = False
 SESSIONS = Path.home() / ".codex" / "sessions"
 

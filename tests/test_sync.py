@@ -4,7 +4,7 @@ import re
 import unittest
 
 from helpers import (make_repo, git, transcript_line, command_prompt, AgentRoots, mocked_model, mocked_clock)  # noqa: E402
-from flo import agents, record, sync  # noqa: E402
+from flo import agents, record, render, summary, sync  # noqa: E402
 from flo.agents import claude, codex, cursor  # noqa: E402
 
 
@@ -168,21 +168,21 @@ class Summaries(AgentRoots):
         self.answer = "It was a header mismatch.\n\n**Decisions**\n\n- pass it through\n\nTITLE: Header mismatch on POST"
 
     def test_the_summary_prompt_asks_for_a_short_title(self):
-        self.assertIn("at most 7 words", sync.SUMMARY_PROMPT.format(
-            mark="", words=sync.TITLE_WORDS, transcript=""))
+        self.assertIn("at most 7 words", summary.SUMMARY_PROMPT.format(
+            mark="", words=summary.TITLE_WORDS, transcript=""))
 
     def test_split_trailer(self):
-        body, title = sync.split_trailer(self.answer, "TITLE", None)
+        body, title = summary.split_trailer(self.answer, "TITLE", None)
         self.assertEqual(title, "Header mismatch on POST")
         self.assertNotIn("TITLE:", body)
-        self.assertEqual(sync.split_trailer("no trailer here", "TITLE", "fallback"),
+        self.assertEqual(summary.split_trailer("no trailer here", "TITLE", "fallback"),
                          ("no trailer here", "fallback"))
 
     def test_a_summary_lands_in_the_file_and_the_index_but_not_the_folder_name(self):
         before = self.only_folder().name
         with mocked_model(self.answer):
-            with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
-                self.assertEqual(sync.summarise(quiet=True), 1)
+            with mocked_clock(summary.IDLE_BEFORE_SUMMARY + 60):
+                self.assertEqual(summary.summarise(quiet=True), 1)
         text = self.only_session().read_text()
         self.assertIn("It was a header mismatch.", text)
         self.assertIn("# Header mismatch on POST", text)
@@ -192,8 +192,8 @@ class Summaries(AgentRoots):
 
     def test_a_summary_survives_a_rerender(self):
         with mocked_model(self.answer):
-            with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
-                sync.summarise(quiet=True)
+            with mocked_clock(summary.IDLE_BEFORE_SUMMARY + 60):
+                summary.summarise(quiet=True)
         path = self.only_session()
         path.write_text(path.read_text().replace("## Transcript", "## Transcript\n\nextra"))
         sync.sync(quiet=True)
@@ -202,17 +202,17 @@ class Summaries(AgentRoots):
     def test_replace_summary_leaves_the_turns_alone(self):
         """Used when the source transcript is gone, so re-rendering is impossible."""
         text = self.only_session().read_text()
-        out = sync.replace_summary(text, "A new summary.", "A new title")
+        out = render.replace_summary(text, "A new summary.", "A new title")
         self.assertIn("# A new title", out)
         self.assertIn("A new summary.", out)
         self.assertIn("### you · 2026-10-18 10:00", out)
         self.assertEqual(out.count("## Summary"), 1)
 
     def test_a_longer_summary_keeps_every_turn_range_on_its_heading(self):
-        out = sync.replace_summary(self.only_session().read_text(),
+        out = render.replace_summary(self.only_session().read_text(),
                                    "Line one.\n\n**Decisions**\n- a\n- b", "A new title")
         lines = out.split("\n")
-        for _, start, _ in sync.turn_ranges(lines):
+        for _, start, _ in render.turn_ranges(lines):
             self.assertTrue(lines[start - 1].startswith("### "), lines[start - 1])
         rows = re.findall(r"^\| (\d+)–\d+ \| (.*?) \|$", out, re.M)
         self.assertEqual([lines[int(start) - 1] for start, _ in rows],
@@ -220,18 +220,18 @@ class Summaries(AgentRoots):
 
     def test_an_unsummarised_session_waits_rather_than_being_called_twice(self):
         with mocked_model(None):
-            with mocked_clock(sync.IDLE_BEFORE_SUMMARY + 60):
-                self.assertEqual(sync.summarise(quiet=True), 0)
-                self.assertEqual(sync.summarise(quiet=True), 0)
-                self.assertEqual(sync.summarise(quiet=True), 0)
+            with mocked_clock(summary.IDLE_BEFORE_SUMMARY + 60):
+                self.assertEqual(summary.summarise(quiet=True), 0)
+                self.assertEqual(summary.summarise(quiet=True), 0)
+                self.assertEqual(summary.summarise(quiet=True), 0)
                 # Three failures is the cap; the fourth makes no call at all.
-                self.assertEqual(sync.summarise(quiet=True), 0)
+                self.assertEqual(summary.summarise(quiet=True), 0)
         tries = next(iter(sync.load_state().values())).get("summary_tries")
-        self.assertEqual(tries, sync.MAX_TRIES)
+        self.assertEqual(tries, summary.MAX_TRIES)
 
     def test_a_fresh_session_is_left_to_settle(self):
         with mocked_model(self.answer):
-            self.assertEqual(sync.summarise(quiet=True), 0)
+            self.assertEqual(summary.summarise(quiet=True), 0)
 
 
 if __name__ == "__main__":
