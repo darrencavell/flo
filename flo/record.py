@@ -1,8 +1,8 @@
 """The archive: where sessions live, the derived index over them, and the lock and commit every
 writer goes through.
 
-**One session, one folder.** A folder is `workflows/<YYYYMMDD>-<slug>-<sid8>/`, holding the
-session's own `session.md`. The date comes first so `ls` sorts chronologically; the slug comes from
+**One session, one folder.** A folder is `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/`, holding the
+session's own `session.md`. The date and start time come first so `ls` sorts chronologically; the slug comes from
 the session's own title; `sid8` is the first eight characters of the agent's session id, which makes
 the name unique without a counter and traceable back to the source transcript.
 
@@ -43,8 +43,9 @@ HEAD_BYTES = 16 * 1024           # enough of a file to hold its frontmatter, tit
 BRIEF_DAYS = 14                  # how far back a brief with no search term reaches
 BRIEF_HITS = 25                  # index lines one brief will print
 
-# A folder flo minted: the date, a slug, and the session id's first eight characters.
-FOLDER = re.compile(r"(\d{8})-(.+)-([0-9a-z]{1,8})\Z")
+# A folder flo minted: the date, the start time (folders minted before it was added have none), a
+# slug, and the session id's first eight characters. Only the date and the id are ever read back.
+FOLDER = re.compile(r"(\d{8})-(?:(\d{6})-)?(.+)-([0-9a-z]{1,8})\Z")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
@@ -241,9 +242,12 @@ def sid8(session_id):
 
 
 def folder_name(title, started, session_id):
-    """`<YYYYMMDD>-<slug>-<sid8>`. Date first so the folders sort chronologically; the id last so
-    two sessions on one day about one subject never collide."""
-    return f"{started:%Y%m%d}-{slugify(title) or 'session'}-{sid8(session_id)}"
+    """`<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>`. Date and local start time first so the folders sort
+    chronologically, within a day too; the id last so two sessions about one subject never collide.
+
+    Folders minted before the time was added are `<YYYYMMDD>-<slug>-<sid8>`. They are never renamed
+    (a pinned name is kept for good), and everything that reads a name back accepts both."""
+    return f"{started:%Y%m%d-%H%M%S}-{slugify(title) or 'session'}-{sid8(session_id)}"
 
 
 def session_dirs():

@@ -44,16 +44,18 @@ across all roots, and `record.writable()` is the single predicate every writer c
 
 ```
 workflows/
-├── 20261109-redaction-and-flat-folders-a3f9c1b2/
+├── 20261109-032835-redaction-and-flat-folders-a3f9c1b2/
 │   └── session.md
-├── 20261108-search-for-text-in-dotfiles-9b378ebe/
+├── 20261108-214410-search-for-text-in-dotfiles-9b378ebe/
 │   └── session.md
 └── INDEX.md
 ```
 
-The date comes first so `ls` is a timeline. The slug comes from the session's own title. `sid8` is
+The date and the local start time come first so `ls` is a timeline, within a day too. The slug comes from the session's own title. `sid8` is
 the first eight alphanumeric characters of the agent's session id, which makes the name unique
-without a counter and traceable back to the source transcript.
+without a counter and traceable back to the source transcript. Folders minted before the time was
+added are `<YYYYMMDD>-<slug>-<sid8>`; they keep that name (see pinning below), and every reader accepts
+both shapes, since only the date and the id are ever read back out of a name.
 
 **Nothing groups folders, and nothing is routed.** An earlier design filed many sessions into one
 chat folder, linked those folders into threads, and routed by cwd, git branch, or a ticket id guessed
@@ -82,7 +84,7 @@ was minted with, because a folder that renamed itself would break every path alr
 `workflows/INDEX.md` is derived from the folders on every sync, so it cannot drift:
 
 ```markdown
-- 2026-11-09 · `20261109-redaction-and-flat-folders-a3f9c1b2` · Redaction and flat folders — Moved
+- 2026-11-09 · `20261109-032835-redaction-and-flat-folders-a3f9c1b2` · Redaction and flat folders — Moved
   scrubbing into render(); planned the migration.
 ```
 
@@ -92,7 +94,7 @@ matching lines; the cost is set by how many hits you get, not by how large the f
 
 | Layer | Path | Written by | Loaded |
 |---|---|---|---|
-| Session | `workflows/<YYYYMMDD>-<slug>-<sid8>/session.md` | `flo sync` | one turn at a time |
+| Session | `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md` | `flo sync` | one turn at a time |
 | Index | `workflows/INDEX.md` | `flo sync` (derived) | searched, never whole |
 
 **Flat, never chained.** Sessions never point at each other, so an agent following references cannot

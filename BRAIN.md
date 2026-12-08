@@ -4,7 +4,7 @@ flo records every agent session (Claude Code, Cursor, Codex, Antigravity) into a
 `~/Documents/flo`; the records live in whichever data repo this machine is configured for —
 `flo config` prints the paths. Sessions are copied in automatically; you never write them.
 
-**One session, one folder**, at `workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`. Nothing groups
+**One session, one folder**, at `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. Nothing groups
 folders and nothing is routed. `workflows/INDEX.md` is one line per session, regenerated on every
 sync.
 

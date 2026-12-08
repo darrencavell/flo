@@ -19,7 +19,7 @@ flo migrate [--apply]           one-time conversion from the old one-folder-per-
 
 ## One session, one folder
 
-`workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`. The date sorts it, the slug comes from the
+`workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. The date sorts it, the slug comes from the
 session's own title, the id makes it unique. **Nothing groups folders and nothing is routed** —
 there is no thread, no inbox, and no ticket-id rule. A ticket id is a detail inside a transcript,
 not a way to organise one.

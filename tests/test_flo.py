@@ -134,13 +134,19 @@ class Naming(RepoTest):
     def test_folder_name_puts_the_date_first_and_the_id_last(self):
         name = record.folder_name("Redaction and flat folders",
                                   sync.local_time("2026-11-09T10:00:00+07:00"), "a3f9c1b2-dead")
-        self.assertEqual(name, "20261109-redaction-and-flat-folders-a3f9c1b2")
+        self.assertEqual(name, "20261109-100000-redaction-and-flat-folders-a3f9c1b2")
         found = record.FOLDER.match(name)
-        self.assertEqual((found.group(1), found.group(3)), ("20261109", "a3f9c1b2"))
+        self.assertEqual((found.group(1), found.group(2), found.group(3), found.group(4)),
+                         ("20261109", "100000", "redaction-and-flat-folders", "a3f9c1b2"))
+
+    def test_a_folder_minted_before_the_time_was_added_still_parses(self):
+        found = record.FOLDER.match("20261109-redaction-and-flat-folders-a3f9c1b2")
+        self.assertEqual((found.group(1), found.group(2), found.group(3), found.group(4)),
+                         ("20261109", None, "redaction-and-flat-folders", "a3f9c1b2"))
 
     def test_an_untitled_session_still_gets_a_name(self):
         name = record.folder_name("", sync.local_time("2026-11-09T10:00:00+07:00"), "abcdefgh")
-        self.assertEqual(name, "20261109-session-abcdefgh")
+        self.assertEqual(name, "20261109-100000-session-abcdefgh")
 
     def test_folders_sort_chronologically(self):
         """Date-first is the point of the rename: `ls` is a timeline."""
@@ -149,6 +155,12 @@ class Naming(RepoTest):
                  record.folder_name("a topic", sync.local_time("2026-12-01T10:00:00+07:00"),
                                     "22222222")]
         self.assertEqual(sorted(names)[-1][:8], "20261201")
+
+    def test_folders_on_one_day_sort_by_start_time(self):
+        late = record.folder_name("a topic", sync.local_time("2026-11-09T21:05:09+07:00"), "11111111")
+        early = record.folder_name("z topic", sync.local_time("2026-11-09T08:30:00+07:00"), "22222222")
+        self.assertEqual(sorted([late, early]), [early, late])
+        self.assertEqual(early, "20261109-083000-z-topic-22222222")
 
 
 # --- read and write roots ---------------------------------------------------------------------
@@ -606,12 +618,12 @@ class Sync(AgentRoots):
         ])
         self.assertEqual(sync.sync(quiet=True), 1)
         folder = self.only_folder()
-        self.assertEqual(folder.name, "20261018-why-does-the-export-post-aaaaaaaa")
+        self.assertEqual(folder.name, "20261018-100001-why-does-the-export-post-aaaaaaaa")
         text = (folder / record.SESSION_FILE).read_text()
         self.assertIn("# why does the export POST return 409?", text)
         self.assertIn("**Bash**", text)
         self.assertNotIn("system-reminder", text)
-        self.assertIn("workflows/20261018-why-does-the-export-post-aaaaaaaa/session.md",
+        self.assertIn("workflows/20261018-100001-why-does-the-export-post-aaaaaaaa/session.md",
                       git(self.repo, "show", "--name-only", "--format=", "HEAD"))
 
     def test_nothing_is_routed_so_nothing_needs_an_inbox(self):
@@ -620,7 +632,7 @@ class Sync(AgentRoots):
         self.write_session("bbbbbbbb-1111", [
             transcript_line("user", "2026-10-18T03:00:00Z", "what is a monad?", cwd="", branch="")])
         sync.sync(quiet=True)
-        self.assertEqual(self.folders(), ["20261018-what-is-a-monad-bbbbbbbb"])
+        self.assertEqual(self.folders(), ["20261018-100000-what-is-a-monad-bbbbbbbb"])
         self.assertFalse((self.repo / "workflows" / "_inbox").exists())
         self.assertFalse((self.repo / "workflows" / "_threads").exists())
 
@@ -630,8 +642,8 @@ class Sync(AgentRoots):
                 "user", f"2026-10-18T{stamp}Z", "PROJ-2041 invoice pdf exports")])
         sync.sync(quiet=True)
         self.assertEqual(self.folders(),
-                         ["20261018-proj-2041-invoice-pdf-exports-aaaaaaaa",
-                          "20261018-proj-2041-invoice-pdf-exports-bbbbbbbb"])
+                         ["20261018-100000-proj-2041-invoice-pdf-exports-aaaaaaaa",
+                          "20261018-110000-proj-2041-invoice-pdf-exports-bbbbbbbb"])
 
     def test_a_resumed_session_keeps_its_folder_even_when_the_title_changes(self):
         """The slug comes from a title that arrives late and is rewritten by the summary, so the
@@ -707,7 +719,7 @@ class Sync(AgentRoots):
             "file": "workflows/gone-20261018/sessions/2026-10-18-ffffffff.md",
             "size": stat.st_size, "mtime": stat.st_mtime}})
         self.assertEqual(sync.sync(quiet=True), 1)
-        self.assertEqual(self.folders(), ["20261018-a-question-bbbbbbbb"])
+        self.assertEqual(self.folders(), ["20261018-100000-a-question-bbbbbbbb"])
 
     def test_an_archive_that_really_is_un_migrated_still_stops(self):
         folder = self.repo / "workflows" / "a-chat-20261018" / "sessions"
@@ -730,7 +742,7 @@ class Sync(AgentRoots):
             transcript_line("user", "2026-10-18T03:00:00Z", "the second one")])
         self.assertEqual(sync.sync(quiet=True, only=sync.hook_transcripts(
             {"transcript_path": str(first)})), 1)
-        self.assertEqual(self.folders(), ["20261018-the-first-one-aaaaaaaa"])
+        self.assertEqual(self.folders(), ["20261018-100000-the-first-one-aaaaaaaa"])
 
     def test_cursor_hook_names_its_transcript_by_conversation_id(self):
         folder = cursor.PROJECTS / "Users-x" / "agent-transcripts" / "c9"
@@ -771,7 +783,7 @@ class UiCommands(AgentRoots):
         text = self.only_session().read_text()
         self.assertIn("now the real question", text)
         self.assertNotIn("/model", text)
-        self.assertEqual(self.only_folder().name, "20261018-now-the-real-question-aaaaaaaa")
+        self.assertEqual(self.only_folder().name, "20261018-100001-now-the-real-question-aaaaaaaa")
 
     def test_the_other_agents_drop_bare_commands_too(self):
         self.assertTrue(agents.bare_ui_command("/clear"))
@@ -1029,11 +1041,11 @@ class Migration(AgentRoots):
         plan = migrate.plan(self.repo)
         self.assertEqual(len(plan.sessions), 2)
         self.assertEqual(sorted(move.folder for move in plan.sessions),
-                         ["20261013-jackson-import-missing-aaaaaaaa",
-                          "20261018-webapp-react-mr-1357-bbbbbbbb"])
+                         ["20261013-100000-jackson-import-missing-aaaaaaaa",
+                          "20261018-100000-webapp-react-mr-1357-bbbbbbbb"])
         migrate.apply(plan)
-        self.assertEqual(self.folders(), ["20261013-jackson-import-missing-aaaaaaaa",
-                                          "20261018-webapp-react-mr-1357-bbbbbbbb"])
+        self.assertEqual(self.folders(), ["20261013-100000-jackson-import-missing-aaaaaaaa",
+                                          "20261018-100000-webapp-react-mr-1357-bbbbbbbb"])
 
     def test_the_old_scaffolding_goes(self):
         self.old_chat("a-chat-20261013", [
@@ -1060,7 +1072,7 @@ class Migration(AgentRoots):
         self.old_chat("_inbox", [
             ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "Something nobody routed")])
         migrate.apply(migrate.plan(self.repo))
-        self.assertEqual(self.folders(), ["20261013-something-nobody-routed-aaaaaaaa"])
+        self.assertEqual(self.folders(), ["20261013-100000-something-nobody-routed-aaaaaaaa"])
         self.assertFalse((self.repo / "workflows" / "_inbox").exists())
 
     def test_the_routing_keys_are_stripped_and_redaction_reapplied(self):
@@ -1097,7 +1109,7 @@ class Migration(AgentRoots):
             "## Transcript\n\n### you · 2026-11-08 10:00\n\n> /clear\n\n"
             "### you · 2026-11-08 10:01\n\n> the actual question here\n")
         migrate.apply(migrate.plan(self.repo))
-        self.assertEqual(self.folders(), ["20261108-the-actual-question-here-bbbbbbbb"])
+        self.assertEqual(self.folders(), ["20261108-100000-the-actual-question-here-bbbbbbbb"])
 
     def test_a_dry_run_changes_nothing(self):
         self.old_chat("a-chat-20261013", [
@@ -1129,7 +1141,7 @@ class Migration(AgentRoots):
             "folder": None, "size": stat.st_size, "mtime": stat.st_mtime}})
         migrate.apply(migrate.plan(self.repo))
         entry = sync.load_state()[str(source)]
-        self.assertEqual(entry["folder"], "20261013-a-question-aaaaaaaa")
+        self.assertEqual(entry["folder"], "20261013-100000-a-question-aaaaaaaa")
         self.assertFalse(sync.needs_migration(sync.load_state()))
         self.assertEqual(sync.sync(quiet=True), 0, "already recorded: nothing to do")
         self.assertEqual(len(self.folders()), 1)
@@ -1285,7 +1297,7 @@ class Codex(AgentRoots):
         call, result = session.turns[1], session.turns[2]
         self.assertEqual((call.text, call.arguments), ("shell", {"command": ["ls"]}))
         self.assertEqual((call.call_id, result.call_id), ("c1", "c1"))
-        self.assertEqual(self.only_folder().name, "20261018-fix-the-retry-0199aaaa")
+        self.assertEqual(self.only_folder().name, "20261018-100002-fix-the-retry-0199aaaa")
 
     def test_codex_is_capture_only(self):
         self.assertFalse(getattr(codex, "RUNNABLE", True))
@@ -1326,7 +1338,7 @@ class Antigravity(AgentRoots):
         self.assertEqual(session.prompts, ["Read note.txt"])
         self.assertEqual(session.turns[2].text, "Showing lines 1-1 of 1\n1: hello")
         sync.sync(quiet=True)
-        self.assertEqual(self.only_folder().name, "20261118-read-note-txt-766ce72d")
+        self.assertEqual(self.only_folder().name, "20261118-120019-read-note-txt-766ce72d")
 
     def test_results_pair_with_calls_by_position(self):
         """agy gives a call no id, but answers a response's calls with one GENERIC step each, in

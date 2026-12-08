@@ -7,7 +7,7 @@ Three passes, cheapest first:
                         and Haiku-summarise the finished sessions of the last few days.
   flo sync --backfill   onboarding: copy every session on the machine. Never summarises history.
 
-**One session, one folder.** A session lands at `workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`,
+**One session, one folder.** A session lands at `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`,
 named from its own title and id. Nothing is routed and nothing is grouped: there is no rule to guess
 wrong and so nothing that can be filed in the wrong place. `workflows/INDEX.md` is regenerated from
 the folders afterwards and is how anything is found again.
@@ -99,7 +99,7 @@ def folder_for(session, entry):
 
     In order: the folder the state already pins, a folder already carrying this session's id (so a
     lost state or a folder that arrived over git is recognised rather than duplicated), else a fresh
-    `<YYYYMMDD>-<slug>-<sid8>`."""
+    `<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>`."""
     pinned = entry.get("folder")
     if pinned:
         return pinned

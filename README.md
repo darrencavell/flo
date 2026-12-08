@@ -86,14 +86,14 @@ config.local.toml               this machine's read/write roots, gitignored
 A data repo:
 
 ```
-workflows/<YYYYMMDD>-<slug>-<sid8>/
+workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/
     session.md                  frontmatter, summary, a table of every turn's line range, then
                                 the full transcript
 workflows/INDEX.md              one line per session, derived on every sync
 .flo/                           machine-local state and locks, gitignored
 ```
 
-The folder name is the date, a slug from the session's own title, and the first eight characters of
+The folder name is the date, the local start time (`HHMMSS`), a slug from the session's own title, and the first eight characters of
 the agent's session id — unique without a counter, and traceable back to the source transcript.
 
 ## Rules that matter

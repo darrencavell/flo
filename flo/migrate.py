@@ -2,7 +2,7 @@
 
 The old shape put many sessions inside one chat folder, grouped those folders with `_threads/`, kept
 a `context.md` per chat as its front page, and parked anything no rule could route in `_inbox/`.
-This turns all of it into `workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`, one per session, plus the
+This turns all of it into `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`, one per session, plus the
 derived `INDEX.md`.
 
 It runs per data root, because a root is a git repo and a machine only owns one of them: converting

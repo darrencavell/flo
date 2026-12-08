@@ -22,7 +22,7 @@ usage:
   flo migrate [--apply]           convert an archive from the old one-folder-per-chat layout
   flo help [<command>]            this text, or one command's
 
-One session, one folder: `workflows/<YYYYMMDD>-<slug>-<sid8>/session.md`. Nothing groups folders and
+One session, one folder: `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. Nothing groups folders and
 nothing is routed — `workflows/INDEX.md` is regenerated from them on every sync, and `flo brief`
 searches it.
 
@@ -87,7 +87,7 @@ examples:
     "sync": """\
 usage: flo sync [--daily | --backfill] [--quiet]
 
-Copies sessions into workflows/<YYYYMMDD>-<slug>-<sid8>/session.md in the write root, regenerates
+Copies sessions into workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md in the write root, regenerates
 workflows/INDEX.md, and commits. Nothing is routed: a session's folder is named from its own title
 and id, and pinned so it never moves.
 
@@ -127,7 +127,7 @@ usage: flo migrate [--apply] [--yes] [--root <PATH>]
 Converts a data repo from the old layout — one folder per chat, many sessions inside it, grouped by
 `_threads/` and with unrouted sessions in `_inbox/` — to one folder per session.
 
-Each session becomes workflows/<YYYYMMDD>-<slug>-<sid8>/session.md, named from its own title. Every
+Each session becomes workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md, named from its own title. Every
 transcript is re-rendered on the way through, so redaction and the current frontmatter both apply.
 `_threads/` and the old context.md files are removed, INDEX.md is written, and the sync state is
 repointed. One commit.
