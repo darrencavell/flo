@@ -28,9 +28,9 @@ searches it.
 
 examples:
   flo brief                       (what has been going on)
-  flo brief billing-portal           (every session that mentions it)
-  flo brief PROJ-2041          (a ticket id is just another search term)
-  flo brief 20261109-flat-folders-a3f9c1b2     (one session, by its folder)
+  flo brief billing-portal        (every session that mentions it)
+  flo brief PROJ-2041             (a ticket id is just another search term)
+  flo brief 20261109-032835-flat-folders-a3f9c1b2   (one session, by its folder)
 
 Chats from Claude Code, Cursor (IDE and cursor-agent), Codex and Antigravity (agy) are all recorded;
 the agent is in each file's frontmatter, not its path.
@@ -57,7 +57,7 @@ examples:
   flo brief --days 90             (further back)
   flo brief billing-portal
   flo brief PROJ-2041
-  flo brief 20261109-flat-folders-a3f9c1b2""",
+  flo brief 20261109-032835-flat-folders-a3f9c1b2""",
     "config": """\
 usage: flo config [<key> <value>]
 
@@ -120,7 +120,7 @@ would recognise goes in the denylist, one per line, outside every repo:
 
 examples:
   flo redact --check
-  flo redact --check workflows/20261109-flat-folders-a3f9c1b2/session.md""",
+  flo redact --check workflows/20261109-032835-flat-folders-a3f9c1b2/session.md""",
     "migrate": """\
 usage: flo migrate [--apply] [--yes] [--root <PATH>]
 
