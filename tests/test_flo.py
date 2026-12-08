@@ -700,7 +700,7 @@ class Sync(AgentRoots):
         self.assertEqual(git(theirs, "status", "--porcelain").strip(), "")
 
     def test_a_state_left_over_from_a_migration_done_elsewhere_self_heals(self):
-        """`.flo/` is gitignored, so the office Mac pulls the migration but keeps a state full of
+        """`.flo/` is gitignored, so the other machine pulls the migration but keeps a state full of
         old paths. Without this it would be stuck: sync refuses, and migrate has nothing to do."""
         source = self.write_session("aaaaaaaa-1111", [
             transcript_line("user", "2026-10-18T03:00:00Z", "a question")])

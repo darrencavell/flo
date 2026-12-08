@@ -28,7 +28,7 @@ listed. The older `data = "a:b"` key still works and means read all, write the f
 stays in the code repo: flo's original single-repo shape, and still what a fresh install does.
 
 These are the one setting that is not committed, because which data repo a machine records into is a
-property of the machine: the office Mac writes to flo-work and the personal one to flo-personal, so a
+property of the machine: a work machine writes to flo-work and a personal one to flo-personal, so a
 committed value would fight between them.
 
 **Why split.** The archive is private raw transcripts, and work and personal material do not belong

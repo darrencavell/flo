@@ -5,7 +5,7 @@ default. Model defaults depend on the agent: Claude gets haiku for summaries; an
 its own default model unless one is set, since model names are not portable between agents.
 
 `read` and `write` are the exceptions. They are not models, and they are **machine-local**: they say
-where workflows/ live, and the office Mac records into flo-work while the personal one records into
+where workflows/ live, and a work machine records into flo-work while a personal one records into
 flo-personal, so a committed value would fight between them. They live in `config.local.toml`, which
 is gitignored and never committed. record.py reads them directly, because the roots have to resolve
 before anything else can import.

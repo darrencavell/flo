@@ -22,8 +22,8 @@ usage:
   flo migrate [--apply]           convert an archive from the old one-folder-per-chat layout
   flo help [<command>]            this text, or one command's
 
-One session, one folder: `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. Nothing groups folders and
-nothing is routed — `workflows/INDEX.md` is regenerated from them on every sync, and `flo brief`
+One session, one folder: `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. Nothing groups
+folders and nothing is routed — `workflows/INDEX.md` is regenerated from them on every sync, and `flo brief`
 searches it.
 
 examples:
@@ -71,7 +71,7 @@ Two keys are machine-local, kept in config.local.toml, which is gitignored and n
                   all of them, in order.
   write           the one root this machine records into. Always readable, whether listed or not.
 They have to be local, because which data repo a machine records into is a property of the machine:
-the office Mac writes to flo-work and this one to flo-personal.
+a work machine writes to flo-work and a personal one to flo-personal.
 
 First match wins: FLO_DATA / FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL, config.local.toml,
 config.toml, default. Model names are per agent (claude: sonnet, haiku; cursor: see
@@ -87,9 +87,9 @@ examples:
     "sync": """\
 usage: flo sync [--daily | --backfill] [--quiet]
 
-Copies sessions into workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md in the write root, regenerates
-workflows/INDEX.md, and commits. Nothing is routed: a session's folder is named from its own title
-and id, and pinned so it never moves.
+Copies sessions into workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md in the write root,
+regenerates workflows/INDEX.md, and commits. Nothing is routed: a session's folder is named from
+its own title and id, and pinned so it never moves.
 
   (no flag)    The session that just ended, no model calls. Run by a Stop hook it records only the
                session that hook is about (its JSON on stdin); run by hand, every new or grown one.
@@ -127,8 +127,8 @@ usage: flo migrate [--apply] [--yes] [--root <PATH>]
 Converts a data repo from the old layout — one folder per chat, many sessions inside it, grouped by
 `_threads/` and with unrouted sessions in `_inbox/` — to one folder per session.
 
-Each session becomes workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md, named from its own title. Every
-transcript is re-rendered on the way through, so redaction and the current frontmatter both apply.
+Each session becomes workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md, named from its own title.
+Every transcript is re-rendered on the way through, so redaction and the current frontmatter both apply.
 `_threads/` and the old context.md files are removed, INDEX.md is written, and the sync state is
 repointed. One commit.
 

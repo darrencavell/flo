@@ -203,12 +203,13 @@ if [ "$WRITE_ROOT" = "$REPO" ]; then
   echo "note  No data root is configured, so flo would record into the code repo itself."
   echo "      Nothing has been recorded. Point it at a data repo first:"
   echo
-  echo "        git clone git@github.com:$(id -un)/flo-personal.git ~/Documents/flo-personal"
-  echo "        flo config write ~/Documents/flo-personal"
-  echo "        flo config read  ~/Documents/flo-personal"
+  echo "        git init ~/Documents/flo-work          # a new, local data repo"
+  echo "        flo config write ~/Documents/flo-work"
+  echo "        flo config read  ~/Documents/flo-work"
   echo "        flo sync --backfill"
   echo
-  echo "      (Add the other machine's repo to \`read\` to search it without writing to it.)"
+  echo "      Keep it local or on a private remote: transcripts hold whatever the agents saw."
+  echo "      (Add another machine's data repo to \`read\` to search it without writing to it.)"
 else
   # Records every session already here. No model calls: summaries are the daily pass's job.
   "$FLO" sync --backfill

@@ -1,10 +1,10 @@
 """The archive: where sessions live, the derived index over them, and the lock and commit every
 writer goes through.
 
-**One session, one folder.** A folder is `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/`, holding the
-session's own `session.md`. The date and start time come first so `ls` sorts chronologically; the slug comes from
-the session's own title; `sid8` is the first eight characters of the agent's session id, which makes
-the name unique without a counter and traceable back to the source transcript.
+**One session, one folder.** A folder is `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/`, holding
+the session's own `session.md`. The date and start time come first so `ls` sorts chronologically;
+the slug comes from the session's own title; `sid8` is the first eight characters of the agent's
+session id, which makes the name unique without a counter and traceable back to the source transcript.
 
 Nothing groups folders. An earlier design filed sessions into shared folders and linked those into
 threads, routing by cwd, git branch or a ticket id guessed out of the prompt text. The archive says

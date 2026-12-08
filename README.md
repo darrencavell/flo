@@ -73,7 +73,6 @@ The code repo:
 
 ```
 bin/flo                         launcher
-bin/reclone-after-split         moves a machine onto the split repos, once
 flo/                            the code (stdlib Python): cli, config, record, sync, migrate,
                                 redact, terminal
 flo/agents/                     one module per agent: claude, cursor, codex, antigravity
