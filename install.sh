@@ -49,7 +49,7 @@ echo "ok    /flo command copied"
 # replace_block <file> <name> <content>: writes content between '# >>> name >>>' markers, replacing
 # any earlier copy, so an edit here always reaches machines that already ran this script.
 replace_block() {
-  local file="$1" name="$2" content="$3" start="# >>> $2 >>>" end="# <<< $2 <<<"
+  local file="$1" content="$3" start="# >>> $2 >>>" end="# <<< $2 <<<"
   touch "$file"
   python3 - "$file" "$start" "$end" "$content" <<'PY'
 import re, sys

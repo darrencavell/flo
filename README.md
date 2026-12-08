@@ -65,18 +65,14 @@ rewritten to point there. `flo config home` prints where the clone is.
 
 ### Uninstall
 
-There is no uninstall script yet. To remove flo, undo the rows above:
-
 ```bash
-launchctl bootout "gui/$(id -u)/com.flo.sync"; rm ~/Library/LaunchAgents/com.flo.sync.plist
-rm ~/.local/bin/flo ~/.claude/skills/flo ~/.claude/commands/flo.md
-rm -f ~/.codex/skills/flo ~/.gemini/config/skills/flo
+~/Documents/flo/uninstall.sh --dry-run   # what would be removed
+~/Documents/flo/uninstall.sh
 ```
 
-Then delete the `# >>> flo brain >>>` … `# <<< flo brain <<<` blocks from `CLAUDE.md`, `AGENTS.md`
-and `GEMINI.md`, the hook whose command ends in `flo sync --quiet` from `~/.claude/settings.json`
-and `~/.cursor/hooks.json`, and the `flo` key from `~/.gemini/config/hooks.json`. Your data repo and
-the code clone are yours to keep or delete.
+It undoes every row above and nothing else: a link is removed only if it points into this clone,
+and a hook only if it runs `flo sync`, so your own hooks and settings stay. Your data repos, the
+code clone and `~/.config/flo/` (the redaction denylist) are kept.
 
 ## Privacy
 

@@ -1,0 +1,36 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Linux only: the tests need nothing from macOS, and on a private repo a macOS minute is billed
+    # at several times a Linux one.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]   # the README's floor, and up
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: unit tests
+        run: python -m unittest discover -s tests -v
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: syntax
+        run: for f in install.sh uninstall.sh tests/install_roundtrip.sh; do bash -n "$f"; done
+      - name: shellcheck
+        run: shellcheck --severity=warning install.sh uninstall.sh tests/install_roundtrip.sh
+      - name: install, then uninstall, leaves the home as it was
+        run: tests/install_roundtrip.sh

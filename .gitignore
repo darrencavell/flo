@@ -6,4 +6,4 @@ __pycache__/
 # Transcripts never belong in the code repo. With no data root configured flo falls back to
 # recording here — its original single-repo shape — and the code repo's remote is the one most
 # likely to be shared, so this makes that fallback un-committable rather than merely discouraged.
-workflows/
+/workflows/
