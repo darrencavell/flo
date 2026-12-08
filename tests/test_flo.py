@@ -11,8 +11,15 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+
+# flo renders timestamps, and names folders, in the machine's local time. The fixtures' expected
+# output was written at UTC+7, so pin that zone here rather than make every expectation zone-aware:
+# the suite then passes on any machine, whatever its TZ.
+os.environ["TZ"] = "Etc/GMT-7"
+time.tzset()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from flo import agents, cli, config, migrate, record, redact, sync  # noqa: E402
