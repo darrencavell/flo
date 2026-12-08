@@ -7,8 +7,13 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, migrate, record, redact, sync
-from .terminal import ask_human, die
+from . import config, record, redact, sync
+
+
+def die(message):
+    print(f"flo: {message}", file=sys.stderr)
+    sys.exit(1)
+
 
 HELP = {
     "flo": """\
@@ -19,7 +24,6 @@ usage:
   flo sync [--daily|--backfill]   record the session that just ended (the Stop hooks)
   flo config [<key> <value>]      show or change settings: agent, model, summary_model, read, write
   flo redact --check [<PATH>]     report credentials in a file or the whole archive, changing nothing
-  flo migrate [--apply]           convert an archive from the old one-folder-per-chat layout
   flo help [<command>]            this text, or one command's
 
 One session, one folder: `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. Nothing groups
@@ -37,8 +41,7 @@ the agent is in each file's frontmatter, not its path.
 
 environment: FLO_DATA=<path>[:<path>] where workflows/ live, overriding read/write in config
              FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL override config.toml for one shell
-             FLO_REDACT_LITERALS=<path> the denylist of exact values to scrub
-             FLO_VERBOSE=0 clips terminal output""",
+             FLO_REDACT_LITERALS=<path> the denylist of exact values to scrub""",
     "brief": """\
 usage: flo brief [<TERM>] [--days <N>] [--hook]
 
@@ -117,34 +120,15 @@ Redaction itself is not a command: it runs inside `flo sync`, when a transcript 
 before the value ever reaches a file in the data repo. Scrubbing later would be too late — by then
 the secret is in a commit, and taking it out means rewriting every SHA after it.
 
-Patterns cover provider tokens (ghp_, glpat-, sk-ant-, AKIA, xoxb-, AIza), JWTs, PEM private keys,
-Authorization headers, URL passwords, and secret-ish keys assigned a literal. A value only a human
+Patterns cover provider tokens (GitHub, GitLab, Anthropic, OpenAI, AWS, Stripe, Slack, Google and
+more; the full list is RULES in flo/redact.py), JWTs, private keys, Authorization headers, URL
+passwords, webhook URLs, and secret-ish keys assigned a literal, in code, env, INI, YAML or JSON. A value only a human
 would recognise goes in the denylist, one per line, outside every repo:
   ~/.config/flo/redact-literals.txt   (or $FLO_REDACT_LITERALS)
 
 examples:
   flo redact --check
   flo redact --check workflows/20261109-032835-flat-folders-a3f9c1b2/session.md""",
-    "migrate": """\
-usage: flo migrate [--apply] [--yes] [--root <PATH>]
-
-Converts a data repo from the old layout — one folder per chat, many sessions inside it, grouped by
-`_threads/` and with unrouted sessions in `_inbox/` — to one folder per session.
-
-Each session becomes workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md, named from its own title.
-Every transcript is re-rendered on the way through, so redaction and the current frontmatter both apply.
-`_threads/` and the old context.md files are removed, INDEX.md is written, and the sync state is
-repointed. One commit.
-
-Prints what it would do and changes nothing unless you pass --apply, which asks before writing;
---yes skips the question, for a run with no terminal to answer on. Old folder names do not survive:
-find a session by topic with `flo brief <term>` instead. The old paths stay in git history, so tag
-the repo first if you want a named point to come back to.
-
-examples:
-  flo migrate                                     (dry run: what would change)
-  flo migrate --apply
-  flo migrate --root ~/Documents/flo-personal --apply""",
 }
 
 
@@ -275,37 +259,11 @@ def cmd_redact(args):
         sys.exit(1)
 
 
-def cmd_migrate(args):
-    root = None
-    if "--root" in args:
-        at = args.index("--root")
-        if at + 1 >= len(args):
-            die("--root needs a path")
-        root = Path(args[at + 1]).expanduser().resolve()
-        if not (root / "workflows").is_dir():
-            die(f"no workflows/ in {root}")
-        args = args[:at] + args[at + 2:]
-    reject_unknown_flags("migrate", args, allowed=("--apply", "--yes"))
-    plan = migrate.plan(root)
-    if not plan.sessions and not plan.removals:
-        print(f"flo migrate: {plan.root} is already one folder per session, nothing to do")
-        return
-    migrate.report(plan)
-    if "--apply" not in args:
-        print("\nflo migrate: dry run, nothing changed. Re-run with --apply to do it.")
-        return
-    question = (f"Rewrite {len(plan.sessions)} session(s) into {len(plan.sessions)} folder(s) and "
-                f"remove {len(plan.removals)} old file(s) in {plan.root}, as one commit? [y/N]")
-    if "--yes" not in args and ask_human(question).lower() != "y":
-        print("flo migrate: nothing changed")
-        return
-    migrate.apply(plan)
-
-
-COMMANDS = {"brief": cmd_brief, "sync": cmd_sync, "config": cmd_config, "redact": cmd_redact,
-            "migrate": cmd_migrate}
+COMMANDS = {"brief": cmd_brief, "sync": cmd_sync, "config": cmd_config, "redact": cmd_redact}
 
 RETIRED = {
+    "migrate": ("removed once every archive was converted. To convert an old one, use the version "
+                "before it went: git checkout \"$(git log -1 --format=%h -- flo/migrate.py)^\""),
     "new": "folders are minted from the session itself; there is nothing to create by hand",
     "thread": "threads are gone: one session is one folder, and `flo brief <term>` searches them",
     "related": "threads are gone: `flo brief <term>` finds every session that mentions it",

@@ -22,7 +22,7 @@ os.environ["TZ"] = "Etc/GMT-7"
 time.tzset()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from flo import agents, cli, config, migrate, record, redact, sync  # noqa: E402
+from flo import agents, cli, config, record, redact, sync  # noqa: E402
 from flo.agents import antigravity, claude, codex, cursor  # noqa: E402
 
 
@@ -608,7 +608,6 @@ class Rendering(AgentRoots):
             path.write_text("\n".join(sync.with_toc(body.split("\n"))))
             self.assertEqual(sync.existing_summary(path), summary)
             self.assertEqual(sync.recorded_session(path).prompts, ["### you · "])
-            self.assertEqual(list(migrate.prompts_in(path.read_text())), ["go"])
 
 
 # --- capture ----------------------------------------------------------------------------------
@@ -698,49 +697,6 @@ class Sync(AgentRoots):
         sync.sync(quiet=True)
         self.assertIn("# theirs", (folder / record.SESSION_FILE).read_text())
         self.assertEqual(git(theirs, "status", "--porcelain").strip(), "")
-
-    def test_a_state_left_over_from_a_migration_done_elsewhere_self_heals(self):
-        """`.flo/` is gitignored, so the other machine pulls the migration but keeps a state full of
-        old paths. Without this it would be stuck: sync refuses, and migrate has nothing to do."""
-        source = self.write_session("aaaaaaaa-1111", [
-            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
-        sync.sync(quiet=True)
-        folder = self.only_folder().name
-        stat = source.stat()
-        sync.save_state({str(source): {
-            "file": "workflows/a-chat-20261018/sessions/2026-10-18-aaaaaaaa.md",
-            "size": stat.st_size, "mtime": stat.st_mtime, "summarised_mtime": stat.st_mtime}})
-        self.assertFalse(sync.needs_migration(sync.load_state()),
-                         "a path that no longer exists is a stale state, not an old archive")
-        self.assertEqual(sync.sync(quiet=True), 0, "nothing to record: the session is already here")
-        entry = sync.load_state()[str(source)]
-        self.assertEqual(entry["folder"], folder)
-        self.assertEqual(entry["file"], f"workflows/{folder}/session.md")
-        self.assertEqual(self.folders(), [folder], "and no second copy of it")
-
-    def test_an_unmatchable_stale_entry_is_recorded_again(self):
-        source = self.write_session("bbbbbbbb-2222", [
-            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
-        stat = source.stat()
-        sync.save_state({str(source): {
-            "file": "workflows/gone-20261018/sessions/2026-10-18-ffffffff.md",
-            "size": stat.st_size, "mtime": stat.st_mtime}})
-        self.assertEqual(sync.sync(quiet=True), 1)
-        self.assertEqual(self.folders(), ["20261018-100000-a-question-bbbbbbbb"])
-
-    def test_an_archive_that_really_is_un_migrated_still_stops(self):
-        folder = self.repo / "workflows" / "a-chat-20261018" / "sessions"
-        folder.mkdir(parents=True)
-        (folder / "2026-10-18-aaaaaaaa.md").write_text("---\nsession: aaaaaaaa-1111\n---\n\n# x\n")
-        sync.save_state({"/x.jsonl": {
-            "file": "workflows/a-chat-20261018/sessions/2026-10-18-aaaaaaaa.md",
-            "size": 1, "mtime": 1}})
-        self.assertTrue(sync.needs_migration(sync.load_state()))
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(sync.sync(), 0)
-        self.assertIn("flo migrate", out.getvalue())
-        self.assertEqual(self.folders(), [], "and nothing was recorded a second time")
 
     def test_a_stop_hook_records_only_its_own_session(self):
         first = self.write_session("aaaaaaaa-1111", [
@@ -1018,161 +974,6 @@ def mocked_clock(offset):
 
 # --- the one-time conversion ------------------------------------------------------------------
 
-class Migration(AgentRoots):
-    def old_chat(self, chat, sessions, thread=None):
-        """A chat folder in the old shape: context.md, sessions/, and maybe a thread link."""
-        folder = self.repo / "workflows" / chat
-        (folder / "sessions").mkdir(parents=True)
-        head = f"# {chat}\n\n"
-        if thread:
-            head += f"**Thread:** [{thread}](../_threads/{thread}.md)\n\n"
-        (folder / "context.md").write_text(head)
-        for name, stamp, title in sessions:
-            (folder / "sessions" / f"{stamp[:10]}-{name[:8]}.md").write_text(
-                f"---\nagent: claude\nsession: {name}\ncwd: /Users/x\nbranch: \"-\"\n"
-                f"chat: {chat}\nthread: {thread or '-'}\nstarted: {stamp}\nended: {stamp}\n"
-                f"source: /gone/{name}.jsonl\n---\n\n# {title}\n\n## Summary\n\n"
-                f"_Not summarised yet._\n\n## Transcript\n\n### you · 2026-10-18 10:00\n\n"
-                f"> {title}\n")
-        if thread:
-            index = self.repo / "workflows" / "_threads" / f"{thread}.md"
-            index.parent.mkdir(exist_ok=True)
-            index.write_text(f"# {thread}\n\n- [{chat}](../{chat}/context.md) — x\n")
-        return folder
-
-    def test_a_multi_session_folder_explodes_into_one_folder_each(self):
-        self.old_chat("billing-vendor-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "Jackson import missing"),
-            ("bbbbbbbb-2222", "2026-10-18T10:00:00+07:00", "Webapp react MR 1357"),
-        ], thread="PROJ-2041")
-        plan = migrate.plan(self.repo)
-        self.assertEqual(len(plan.sessions), 2)
-        self.assertEqual(sorted(move.folder for move in plan.sessions),
-                         ["20261013-100000-jackson-import-missing-aaaaaaaa",
-                          "20261018-100000-webapp-react-mr-1357-bbbbbbbb"])
-        migrate.apply(plan)
-        self.assertEqual(self.folders(), ["20261013-100000-jackson-import-missing-aaaaaaaa",
-                                          "20261018-100000-webapp-react-mr-1357-bbbbbbbb"])
-
-    def test_the_old_scaffolding_goes(self):
-        self.old_chat("a-chat-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")], thread="PROJ-1")
-        migrate.apply(migrate.plan(self.repo))
-        self.assertFalse((self.repo / "workflows" / "a-chat-20261013").exists())
-        self.assertFalse((self.repo / "workflows" / "_threads").exists())
-        self.assertTrue(record.index_path().is_file())
-
-    def test_a_chat_folder_that_never_held_a_session_still_goes(self):
-        """An old `flo "..."` folder has a context.md and logs/ but no sessions/. Recognising old
-        folders by those markers *after* deleting them left 6 empty shells behind in flo-work."""
-        folder = self.repo / "workflows" / "a-change-20260824"
-        (folder / "logs").mkdir(parents=True)
-        (folder / "context.md").write_text("# a-change-20260824\n\n")
-        (folder / "logs" / "20260824T104812Z.md").write_text("# flo change\n")
-        plan = migrate.plan(self.repo)
-        self.assertEqual(plan.sessions, [])
-        self.assertIn(folder, plan.folders)
-        migrate.apply(plan)
-        self.assertFalse(folder.exists())
-
-    def test_the_inbox_is_placed_like_anything_else(self):
-        self.old_chat("_inbox", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "Something nobody routed")])
-        migrate.apply(migrate.plan(self.repo))
-        self.assertEqual(self.folders(), ["20261013-100000-something-nobody-routed-aaaaaaaa"])
-        self.assertFalse((self.repo / "workflows" / "_inbox").exists())
-
-    def test_the_routing_keys_are_stripped_and_redaction_reapplied(self):
-        folder = self.old_chat("a-chat-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
-        leaky = folder / "sessions" / "2026-10-13-aaaaaaaa.md"
-        leaky.write_text(leaky.read_text() + '\n> export TOKEN="ghp_' + "a" * 36 + '"\n')
-        migrate.apply(migrate.plan(self.repo))
-        text = self.only_session().read_text()
-        self.assertNotIn("chat:", text.split("\n---\n")[0])
-        self.assertNotIn("thread:", text.split("\n---\n")[0])
-        self.assertNotIn("ghp_" + "a" * 36, text)
-        self.assertIn("[REDACTED:github-token]", text)
-
-    def test_a_session_that_was_only_a_ui_command_is_dropped(self):
-        folder = self.repo / "workflows" / "_inbox"
-        (folder / "sessions").mkdir(parents=True)
-        (folder / "sessions" / "2026-11-08-a65d742e.md").write_text(
-            "---\nagent: claude\nsession: a65d742e-1111\nstarted: 2026-11-08T10:00:00+07:00\n"
-            "source: /gone/x.jsonl\n---\n\n# /clear\n\n## Summary\n\n_Not summarised yet._\n\n"
-            "## Transcript\n\n### you · 2026-11-08 10:00\n\n> /clear\n")
-        plan = migrate.plan(self.repo)
-        self.assertEqual(plan.sessions, [])
-        self.assertEqual([p.name for p in plan.noise], ["2026-11-08-a65d742e.md"])
-        migrate.apply(plan)
-        self.assertEqual(self.folders(), [])
-
-    def test_a_ui_command_heading_is_replaced_by_the_first_real_prompt(self):
-        folder = self.repo / "workflows" / "_inbox"
-        (folder / "sessions").mkdir(parents=True)
-        (folder / "sessions" / "2026-11-08-bbbbbbbb.md").write_text(
-            "---\nagent: claude\nsession: bbbbbbbb-1111\nstarted: 2026-11-08T10:00:00+07:00\n"
-            "source: /gone/x.jsonl\n---\n\n# /clear\n\n## Summary\n\n_Not summarised yet._\n\n"
-            "## Transcript\n\n### you · 2026-11-08 10:00\n\n> /clear\n\n"
-            "### you · 2026-11-08 10:01\n\n> the actual question here\n")
-        migrate.apply(migrate.plan(self.repo))
-        self.assertEqual(self.folders(), ["20261108-100000-the-actual-question-here-bbbbbbbb"])
-
-    def test_a_dry_run_changes_nothing(self):
-        self.old_chat("a-chat-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
-        plan = migrate.plan(self.repo)
-        self.assertEqual(len(plan.sessions), 1)
-        self.assertTrue((self.repo / "workflows" / "a-chat-20261013" / "context.md").exists())
-        self.assertEqual(self.folders(), [])
-
-    def test_it_is_one_commit(self):
-        self.old_chat("a-chat-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question"),
-            ("bbbbbbbb-2222", "2026-10-14T10:00:00+07:00", "Another question")])
-        before = len(git(self.repo, "log", "--oneline").splitlines())
-        migrate.apply(migrate.plan(self.repo))
-        after = git(self.repo, "log", "--oneline").splitlines()
-        self.assertEqual(len(after) - before, 1, after)
-        self.assertIn("flo migrate", after[0])
-        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
-
-    def test_the_sync_state_is_repointed_so_nothing_is_recorded_twice(self):
-        self.old_chat("a-chat-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
-        source = self.write_session("aaaaaaaa-1111", [
-            transcript_line("user", "2026-10-13T03:00:00Z", "A question")])
-        stat = source.stat()
-        sync.save_state({str(source): {
-            "file": "workflows/a-chat-20261013/sessions/2026-10-13-aaaaaaaa.md",
-            "folder": None, "size": stat.st_size, "mtime": stat.st_mtime}})
-        migrate.apply(migrate.plan(self.repo))
-        entry = sync.load_state()[str(source)]
-        self.assertEqual(entry["folder"], "20261013-100000-a-question-aaaaaaaa")
-        self.assertFalse(sync.needs_migration(sync.load_state()))
-        self.assertEqual(sync.sync(quiet=True), 0, "already recorded: nothing to do")
-        self.assertEqual(len(self.folders()), 1)
-
-    def test_an_already_flat_archive_is_a_no_op(self):
-        self.write_session("aaaaaaaa-1111", [
-            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
-        sync.sync(quiet=True)
-        plan = migrate.plan(self.repo)
-        self.assertEqual((plan.sessions, plan.removals), ([], []))
-
-    def test_two_transcripts_of_one_session_both_survive(self):
-        self.old_chat("one-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
-        self.old_chat("two-20261013", [
-            ("aaaaaaaa-1111", "2026-10-13T10:00:00+07:00", "A question")])
-        plan = migrate.plan(self.repo)
-        self.assertEqual(len(plan.sessions), 2)
-        self.assertEqual(len({move.folder for move in plan.sessions}), 2,
-                         "a collision must keep both rather than lose one")
-
-
-# --- concurrency ------------------------------------------------------------------------------
-
 class Concurrency(RepoTest):
     def test_parallel_writers_lose_nothing(self):
         workers = [multiprocessing.Process(target=touch_sessions, args=(self.repo, w, 6))
@@ -1401,7 +1202,7 @@ def run_cli(*args):
 class Cli(AgentRoots):
     def test_help_everywhere(self):
         for args in ([], ["help"], ["--help"], ["brief", "--help"], ["sync", "-h"],
-                     ["config", "--help"], ["migrate", "--help"], ["redact", "--help"]):
+                     ["config", "--help"], ["redact", "--help"]):
             out, _, code = run_cli(*args)
             self.assertEqual(code, 0, args)
             self.assertIn("usage:" if args and args[0] != "help" else "flo", out, args)
@@ -1469,12 +1270,6 @@ class Cli(AgentRoots):
         _, err, code = run_cli("redact")
         self.assertEqual(code, 1)
         self.assertIn("runs inside flo sync", err)
-
-    def test_migrate_on_a_flat_archive_says_there_is_nothing_to_do(self):
-        out, _, code = run_cli("migrate")
-        self.assertEqual(code, 0)
-        self.assertIn("already one folder per session", out)
-
 
 class Configuration(RepoTest):
     def tearDown(self):

@@ -122,7 +122,6 @@ each other's idea of what has been recorded.
 | `flo sync [--daily \| --backfill]` | record the session that just ended (hooks); `--daily`: also summarise (launchd); `--backfill`: onboarding |
 | `flo config [<key> <value>]` | settings: `agent` (claude or cursor), `model`, `summary_model`, `read`, `write` |
 | `flo redact --check [<PATH>]` | report credentials in the archive, changing nothing |
-| `flo migrate [--apply]` | one-time conversion from the old one-folder-per-chat layout |
 
 `<TERM>` matches as a case-insensitive substring of a whole index line, so a ticket id
 (`PROJ-123`), a repo name (`billing-portal`) or one word of a title all find it. A term that is
@@ -135,10 +134,11 @@ The code repo:
 
 ```
 bin/flo                         launcher
-flo/                            the code (stdlib Python): cli, config, record, sync, migrate,
-                                redact, terminal
+flo/                            the code (stdlib Python): cli, config, record, sync, redact
 flo/agents/                     one module per agent: claude, cursor, codex, antigravity
-tests/                          python3 -m unittest discover -s tests
+tests/                          python3 -m unittest discover -s tests;
+                                tests/install_roundtrip.sh for the two scripts below
+install.sh, uninstall.sh        set flo up on this machine, and take it off again
 BRAIN.md                        what every agent is told about flo
 config.toml                     settings shared by every machine (created by flo config)
 config.local.toml               this machine's read/write roots, gitignored
@@ -167,18 +167,3 @@ the source transcript. Folders recorded before the start time was added keep the
 - **Never read a `session.md` or `INDEX.md` whole.** A transcript runs to hundreds of thousands of
   tokens. Search the index, then read one turn by the line range its `## Turns` table gives.
 - Commits are local. Push when you choose to.
-
-## Migrating an existing archive
-
-An archive from before this layout — one folder per chat, many sessions inside, grouped by
-`_threads/` with unrouted sessions in `_inbox/` — converts with:
-
-```bash
-flo migrate --root ~/Documents/flo-work           # dry run: what would change
-flo migrate --root ~/Documents/flo-work --apply
-```
-
-Every session becomes its own folder, every transcript is re-rendered (so redaction and the current
-frontmatter both apply), `_threads/` and the old `context.md` files go, `INDEX.md` is written, and
-the sync state is repointed — as one commit. Old folder names do not survive, so find a session by
-topic with `flo brief <term>` afterwards; the old paths remain in git history.

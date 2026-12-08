@@ -1,5 +1,5 @@
 ---
-description: Chat memory. flo brief [<TERM>] | sync | config | redact --check | migrate | help
+description: Chat memory. flo brief [<TERM>] | sync | config | redact --check | help
 argument-hint: brief [<TERM>] | sync [--daily] | config [<key> <value>] | redact --check | help
 ---
 

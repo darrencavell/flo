@@ -40,10 +40,6 @@ SUMMARY_INPUT_CHARS = 150_000      # the rendered transcript is cut from the mid
 TITLE_WORDS = 7                    # words in the title line of a session.md
 PROMPT_MARK = "[flo]"              # flo's own calls start with it, and flo never records itself
 
-# `workflows/<chat>/sessions/<file>.md` — the shape before one session got one folder.
-OLD_LAYOUT = re.compile(r"^workflows/[^/]+/sessions/")
-
-
 def state_path():
     """Per data root: `.flo/` is gitignored, so the state is machine-local and a second machine
     sharing a data repo keeps its own."""
@@ -113,49 +109,6 @@ def folder_for(session, entry):
 def is_flo_run(session):
     prompts = session.prompts
     return bool(prompts) and prompts[0].startswith(PROMPT_MARK)
-
-
-def needs_migration(state):
-    """Whether this data root still holds the pre-flat layout, which `flo migrate` converts. Syncing
-    over it would record every session a second time under a new folder.
-
-    Only entries whose file is still *there* count. An entry naming a path that no longer exists is
-    not an un-migrated archive, it is a stale state — see `adopt_migrated()`."""
-    return any(OLD_LAYOUT.match(entry.get("file", "")) and in_data(entry["file"]).is_file()
-               for entry in state.values())
-
-
-OLD_FILE_ID = re.compile(r"-([0-9a-zA-Z]{8})\.md$")
-
-
-def adopt_migrated(state):
-    """Repoints state entries left from the old layout whose files are gone, returning how many.
-
-    `.flo/` is machine-local and gitignored, so a machine that *pulls* a migration done elsewhere
-    still has a state full of `workflows/<chat>/sessions/<date>-<sid8>.md` paths. Those files no
-    longer exist, but the sessions do — under a folder whose name ends in the same `sid8`. Without
-    this the second machine would be stuck: sync would see the old layout and refuse, and
-    `flo migrate` would correctly report that there is nothing left to convert.
-
-    An entry that matches nothing loses its file and is recorded again from its source, which is the
-    right outcome: a session the migration dropped as noise, or one that never arrived over git."""
-    moved = 0
-    for entry in state.values():
-        old = entry.get("file", "")
-        if not OLD_LAYOUT.match(old) or in_data(old).is_file():
-            continue
-        found = OLD_FILE_ID.search(old)
-        folder = record.find_by_id(found.group(1)) if found else None
-        if folder:
-            entry["folder"], entry["file"] = folder.name, recorded(folder / record.SESSION_FILE)
-            moved += 1
-        else:
-            # Nothing matches, so forget the whole entry's bookkeeping — size and mtime included,
-            # or the main loop would skip it as unchanged and it would never be written anywhere.
-            for key in ("file", "folder", "size", "mtime", "summarised_mtime"):
-                entry.pop(key, None)
-        entry.pop("tickets", None)
-    return moved
 
 
 # --- rendering --------------------------------------------------------------------------------
@@ -516,14 +469,6 @@ def sync(quiet=False, only=None):
     `only`. Makes no model calls. Returns the number synced."""
     with record.locked():
         state = load_state()
-        if needs_migration(state):
-            if not quiet:
-                print("flo sync: this archive still has the old one-folder-per-chat layout. "
-                      "Convert it first with: flo migrate")
-            return 0
-        adopted = adopt_migrated(state)
-        if adopted and not quiet:
-            print(f"flo sync: {adopted} session(s) repointed after a migration done elsewhere")
         changed_paths, removed_paths, synced = [], [], 0
         changed_paths += [path for path in [record.ensure_data_root()] if path]
         for reader, source in sources(only):

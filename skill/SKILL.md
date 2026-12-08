@@ -14,7 +14,6 @@ flo brief [<TERM>]              what was recorded about it; no term: the last tw
 flo sync [--daily|--backfill]   record a session (hooks); daily pass (launchd); onboarding
 flo config [<key> <value>]      settings: agent (claude|cursor), model, summary_model, read, write
 flo redact --check [<PATH>]     report credentials in the archive, changing nothing
-flo migrate [--apply]           one-time conversion from the old one-folder-per-chat layout
 ```
 
 ## One session, one folder
@@ -55,5 +54,3 @@ If nothing matches, that is a complete answer — nothing about it was recorded.
    and do not tell the user to change where they start a chat — capture is passive by design.
 4. **Private remotes only.** The data repos hold raw transcripts; redaction catches credentials, not
    names or PII.
-5. **`flo migrate` is a hard cutover.** It renames every folder in a repo. Dry-run it first, and
-   never run `--apply` without the user saying yes.

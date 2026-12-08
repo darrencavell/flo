@@ -189,7 +189,7 @@ hint lists one turn's calls with their line numbers (an `awk` over the range), s
 summary and table, then a turn's outline, then only the call it needs.
 
 Only the transcript section changed shape, so every parser of these files (`existing_summary()`,
-`recorded_session()`, the index digest, `migrate.prompts_in()`) reads old and new files alike. That
+`recorded_session()`, the index digest) reads old and new files alike. That
 matters because most sessions cannot be re-rendered: their source transcript is gone.
 
 There is no `context.md`. It used to be each chat's front page, carrying `ask`, `do` and `note`
@@ -293,7 +293,7 @@ Two rules, both learned from a scan that produced more noise than signal:
   `password = "hunter2"` is a secret. Every assignment rule requires a literal and rejects
   `${VAR}`, `$VAR`, `{{tpl}}`, `<your-token>`, `BARE_ENV_NAME`, dotted references like
   `client.api_key`, and the fixture words.
-- **Be idempotent.** Re-rendering and migrating both re-run this over text that may already be
+- **Be idempotent.** Re-rendering re-runs this over text that may already be
   scrubbed, so a replacement must never match a second time.
 
 Names, emails and identifiers are deliberately left alone: they are what makes a record worth
@@ -310,12 +310,12 @@ when it finds something.
 | `flo sync` | the engine: 296 of the archive's commits |
 | `flo config` | sets `read`, `write` and the models |
 | `flo redact --check` | audits without rewriting |
-| `flo migrate` | the one-time conversion to this layout |
 
 What was removed, and what the archive said about it: `flo new` (2 invocations, both October),
 `flo thread` (9), `flo related` (1), `flo clip` (0 — all 62 `assets/` folders were empty), and
 `flo "<anything>"`, which drove an agent and wrote a change log (every one of its 55 logs is from
 August or September). That last one took `runner.py` and most of `terminal.py` with it.
+`flo migrate`, the one-time conversion to this layout, went once every archive had been through it.
 
 **There is no `SessionStart` hook.** `flo brief --hook` injected a brief only when the cwd sat
 inside a chat folder or the branch carried a ticket id — at most 11 of 433 sessions, and in a flat
