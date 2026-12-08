@@ -73,6 +73,9 @@ Two keys are machine-local, kept in config.local.toml, which is gitignored and n
 They have to be local, because which data repo a machine records into is a property of the machine:
 a work machine writes to flo-work and a personal one to flo-personal.
 
+One key is read-only:
+  home            where this code clone is (wherever it was cloned)
+
 First match wins: FLO_DATA / FLO_AGENT / FLO_MODEL / FLO_SUMMARY_MODEL, config.local.toml,
 config.toml, default. Model names are per agent (claude: sonnet, haiku; cursor: see
 cursor-agent --list-models), so set model again after switching agent. An empty value restores the
@@ -81,6 +84,7 @@ default.
 examples:
   flo config                      (show current values and where each comes from)
   flo config summary_model haiku
+  flo config home                 (the code clone's path)
   flo config read ~/Documents/flo-personal:~/Documents/flo-work
   flo config write ~/Documents/flo-personal
   flo config model ""             (back to the default)""",
@@ -217,6 +221,13 @@ def cmd_config(args):
         for key in config.ALL_KEYS:
             value, source = config.lookup(key)
             print(f"{key} = {value or '-'}   ({source})")
+        print(f"home = {record.ROOT}   (this code clone; read-only)")
+        return
+    if args[0] == "home":
+        # Read-only: where this clone is, so docs and agents never need a hard-coded path.
+        if len(args) > 1:
+            die("home is where this clone is; move the clone and rerun install.sh to change it")
+        print(record.ROOT)
         return
     if len(args) == 1 and args[0] in config.ALL_KEYS:
         # one key, bare value: what a script wants, such as install.sh checking the roots

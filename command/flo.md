@@ -7,7 +7,7 @@ Invoke the `flo` skill via the Skill tool, passing this argument string verbatim
 
 $ARGUMENTS
 
-**flo is a CLI.** Run `~/Documents/flo/bin/flo` with these arguments rather than reimplementing it.
+**flo is a CLI.** Run `flo` with these arguments rather than reimplementing it.
 
 A bare word, ticket id, repo name or topic with no command means search: run `flo brief <TERM>` and
 summarise what comes back in a few lines, opening at most the one or two sessions that look

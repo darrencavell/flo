@@ -19,13 +19,12 @@ index over the lot. Nothing to remember, nothing to file.
 
 ## Install
 
-Three steps: get the code, make a data repo for your sessions, run the installer.
+Three steps: get the code, make a data repo for your sessions, run the installer. Clone it
+wherever you like; `~/Documents/flo` below is only an example (a path without spaces is safest).
 
 ```bash
 git clone https://github.com/darrencavell/flo.git ~/Documents/flo
 ```
-
-The installer only runs from `~/Documents/flo`; it stops with an error anywhere else.
 
 **Make a data repo before installing.** The code and your recorded sessions live in separate git
 repos, and flo needs to know where to write. A plain local repo is enough:
@@ -47,7 +46,8 @@ Then:
 
 It records every session already on the machine (no model calls), then prints the data roots it
 found. Restart Claude Code and Cursor afterwards. Rerun it after installing another agent; it is
-idempotent.
+idempotent. Moved the clone? Rerun `install.sh` from the new place: every link, hook and block is
+rewritten to point there. `flo config home` prints where the clone is.
 
 ### What install changes on your machine
 
@@ -56,12 +56,12 @@ idempotent.
 | `flo` on your PATH | symlink `~/.local/bin/flo` |
 | Skill for Claude Code and Cursor | symlink `~/.claude/skills/flo` |
 | `/flo` slash command | copy at `~/.claude/commands/flo.md` |
-| Agents told to search flo first | `# >>> flo brain >>>` block in `~/.claude/CLAUDE.md` |
+| Agents told to search flo first | `# >>> flo brain >>>` block in `~/.claude/CLAUDE.md`, importing `BRAIN.md` from the clone |
 | Record each Claude session when it ends | a `Stop` hook in `~/.claude/settings.json` (other hooks kept) |
 | Cursor, if `~/.cursor` exists | a `stop` hook in `~/.cursor/hooks.json` (other hooks kept) |
 | Codex, if `~/.codex` exists | `flo brain` block in `~/.codex/AGENTS.md`, symlink `~/.codex/skills/flo` |
 | Antigravity, if `~/.gemini/antigravity-cli` exists | `flo` key in `~/.gemini/config/hooks.json`, symlink `~/.gemini/config/skills/flo`, `flo brain` block in `~/.gemini/GEMINI.md` |
-| Daily pass at 09:00 (run on wake if missed) | `~/Library/LaunchAgents/com.flo.sync.plist`, log in `~/Documents/flo/.flo/launchd.log` |
+| Daily pass at 09:00 (run on wake if missed) | `~/Library/LaunchAgents/com.flo.sync.plist`, log in `.flo/launchd.log` inside the clone |
 
 ### Uninstall
 

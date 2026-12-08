@@ -1,8 +1,8 @@
 # flo: shared memory across agents
 
-flo records every agent session (Claude Code, Cursor, Codex, Antigravity) into a folder of its own. Code lives in
-`~/Documents/flo`; the records live in whichever data repo this machine is configured for —
-`flo config` prints the paths. Sessions are copied in automatically; you never write them.
+flo records every agent session (Claude Code, Cursor, Codex, Antigravity) into a folder of its own. The
+code lives wherever flo was cloned (`flo config home`); the records live in whichever data repo this
+machine is configured for — `flo config` prints the paths. Sessions are copied in automatically; you never write them.
 
 **One session, one folder**, at `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. Nothing groups
 folders and nothing is routed. `workflows/INDEX.md` is one line per session, regenerated on every
@@ -12,7 +12,7 @@ sync.
 before — find what was already said about it before anything else:
 
 ```
-~/Documents/flo/bin/flo brief <TERM>
+flo brief <TERM>
 ```
 
 `<TERM>` is matched as a case-insensitive substring of the whole index line, so a ticket id

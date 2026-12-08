@@ -1,13 +1,13 @@
 ---
 name: flo
-description: Chat memory for this machine, shared by Claude Code, Cursor, Codex and Antigravity. Use whenever the user says /flo, asks what was done or decided before, asks to resume or open a piece of work, names a ticket id, repo or topic that may have come up before, or works inside ~/Documents/flo. flo is a CLI; run it rather than reimplementing what it does.
+description: Chat memory for this machine, shared by Claude Code, Cursor, Codex and Antigravity. Use whenever the user says /flo, asks what was done or decided before, asks to resume or open a piece of work, names a ticket id, repo or topic that may have come up before, or works inside flo's own code repo. flo is a CLI; run it rather than reimplementing what it does.
 ---
 
 # flo
 
-**flo is a CLI.** `~/Documents/flo/bin/flo` does the file surgery, the model call and the commits.
+**flo is a CLI.** `flo` (on PATH after install) does the file surgery, the model call and the commits.
 Run it. `flo help` lists everything with examples. Reasons for each rule are in
-`~/Documents/flo/DESIGN.md`; read it only when a rule seems arbitrary.
+`DESIGN.md` in the code repo (`flo config home` prints where); read it only when a rule seems arbitrary.
 
 ```
 flo brief [<TERM>]              what was recorded about it; no term: the last two weeks
@@ -27,7 +27,7 @@ not a way to organise one.
 `workflows/INDEX.md` is one line per session — date, folder, title, summary — regenerated from the
 folders on every sync.
 
-Code and data are separate repos. `~/Documents/flo` is the code; `flo config` prints the data roots.
+Code and data are separate repos. The code is wherever flo was cloned (`flo config home`); `flo config` prints the data roots.
 Reads span every root in `read`; everything is recorded into the single `write` root.
 
 ## Finding what was said before

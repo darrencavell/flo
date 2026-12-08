@@ -1499,6 +1499,14 @@ class Configuration(RepoTest):
         self.assertIn("read = ", out)
         self.assertIn("write = ", out)
 
+    def test_home_is_the_code_clone_and_read_only(self):
+        out, _, code = run_cli("config", "home")
+        self.assertEqual((code, out.strip()), (0, str(record.ROOT)))
+        self.assertIn(f"home = {record.ROOT}", run_cli("config")[0])
+        _, err, code = run_cli("config", "home", "/elsewhere")
+        self.assertNotEqual(code, 0)
+        self.assertIn("read-only", run_cli("help", "config")[0])
+
     def test_read_and_write_are_machine_local_and_never_committed(self):
         other = make_repo()
         run_cli("config", "write", str(other))

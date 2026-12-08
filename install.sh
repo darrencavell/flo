@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # Sets flo up on this machine. Idempotent: safe to rerun after any change to the repo.
+# Run it from wherever you cloned flo, for example:
 #   git clone https://github.com/darrencavell/flo.git ~/Documents/flo && ~/Documents/flo/install.sh
+# Moved the clone? Rerun it from the new place: every link, hook and block is rewritten to match.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-EXPECTED="$HOME/Documents/flo"
 FLO="$REPO/bin/flo"
+# The clone home-relative where it can be (~/...), for files that may be shared between machines.
+case "$REPO/" in
+  "$HOME"/*) REPO_SHOWN="~${REPO#"$HOME"}" ;;
+  *)         REPO_SHOWN="$REPO" ;;
+esac
 
-if [ "$REPO" != "$EXPECTED" ]; then
-  echo "error: the clone must live at $EXPECTED (found $REPO). Move it and rerun."
+if [ "$(uname)" != "Darwin" ]; then
+  echo "error: flo's installer supports macOS only for now (the daily pass is a LaunchAgent)."
   exit 1
 fi
+case "$REPO" in
+  *[[:space:]]*) echo "warn  $REPO contains a space; agents may not resolve the BRAIN.md import"
+                 echo "      from CLAUDE.md. A path without spaces is the safe choice." ;;
+esac
 
 # Everything below writes into your own home; as root the files end up root-owned and the
 # LaunchAgent is loaded into gui/0, which does not exist.
@@ -69,11 +79,13 @@ if [ -e "$RCFILE" ] && [ -w "$RCFILE" ] && grep -q "flo cli" "$RCFILE"; then
 fi
 
 # Every Claude session reads BRAIN.md, so it knows to run `flo brief` when something is named.
-# Home-relative, not $REPO: CLAUDE.md may be a symlink into a dotfiles repo shared by machines
+# Home-relative where possible: CLAUDE.md may be a symlink into a dotfiles repo shared by machines
 # whose usernames differ, and this block is written through the link into the committed file.
-# Equivalent to $REPO, which the check above pins to $HOME/Documents/flo.
-replace_block "$HOME/.claude/CLAUDE.md" "flo brain" "@~/Documents/flo/BRAIN.md"
-echo "ok    BRAIN.md imported from ~/.claude/CLAUDE.md"
+# The second line tells agents where the code is, since BRAIN.md names no path.
+WHERE="flo's code is at $REPO_SHOWN; its command is \`flo\` (or $REPO_SHOWN/bin/flo if flo is not on PATH)."
+replace_block "$HOME/.claude/CLAUDE.md" "flo brain" "@$REPO_SHOWN/BRAIN.md
+$WHERE"
+echo "ok    BRAIN.md imported from ~/.claude/CLAUDE.md ($REPO_SHOWN/BRAIN.md)"
 
 # --- Claude Code hook -----------------------------------------------------------------------------
 # Stop: record the session (no cwd guard, chats happen anywhere). There is deliberately no
@@ -81,20 +93,21 @@ echo "ok    BRAIN.md imported from ~/.claude/CLAUDE.md"
 # `flo brief <term>` when something is named, which is where every real use of it came from. The old
 # hook only fired when the cwd sat inside a chat folder or the branch carried a ticket id -- 11 of
 # 433 sessions -- so this removes it as well as not installing it.
-# Any earlier flo hook is replaced, recognised by `Documents/flo/bin/` in its command (older ones
-# spelled the repo `"$HOME"/Documents/flo`, so the absolute path alone misses them).
+# Any earlier flo hook is replaced, wherever its clone was: it is recognised by running `bin/flo`
+# with `sync` (hooks from before the clone could live anywhere also said `Documents/flo/bin/`).
 python3 - "$HOME/.claude/settings.json" "$REPO" "$FLO" <<'PY'
-import json, os, sys
+import json, os, re, shlex, sys
 path, repo, flo = sys.argv[1:]
+FLO_HOOK = re.compile(r"Documents/flo/bin/|bin/flo'? sync\b")
 settings = json.load(open(path)) if os.path.exists(path) else {}
 hooks = settings.setdefault("hooks", {})
 for event in ("Stop", "SessionStart"):
     hooks[event] = [group for group in hooks.get(event, [])
-                    if not any("Documents/flo/bin/" in h.get("command", "") for h in group.get("hooks", []))]
+                    if not any(FLO_HOOK.search(h.get("command", "")) for h in group.get("hooks", []))]
     if not hooks[event]:
         hooks.pop(event)
 hooks.setdefault("Stop", []).append(
-    {"hooks": [{"type": "command", "command": f"{flo} sync --quiet", "timeout": 30}]})
+    {"hooks": [{"type": "command", "command": f"{shlex.quote(flo)} sync --quiet", "timeout": 30}]})
 json.dump(settings, open(path, "w"), indent=2)
 PY
 echo "ok    Claude hook: Stop -> flo sync (no SessionStart hook; BRAIN.md carries recall)"
@@ -103,13 +116,15 @@ echo "ok    Claude hook: Stop -> flo sync (no SessionStart hook; BRAIN.md carrie
 # recorded the moment it ends. Other hooks in the file are kept.
 if [ -d "$HOME/.cursor" ]; then
   python3 - "$HOME/.cursor/hooks.json" "$REPO" "$FLO" <<'PY'
-import json, os, sys
+import json, os, re, shlex, sys
 path, repo, flo = sys.argv[1:]
+FLO_HOOK = re.compile(r"Documents/flo/bin/|bin/flo'? sync\b")
 config = json.load(open(path)) if os.path.exists(path) else {}
 config.setdefault("version", 1)
 hooks = config.setdefault("hooks", {})
-hooks["stop"] = [h for h in hooks.get("stop", []) if repo not in h.get("command", "")]
-hooks["stop"].append({"command": f"{flo} sync --quiet", "timeout": 30})
+hooks["stop"] = [h for h in hooks.get("stop", [])
+                 if repo not in h.get("command", "") and not FLO_HOOK.search(h.get("command", ""))]
+hooks["stop"].append({"command": f"{shlex.quote(flo)} sync --quiet", "timeout": 30})
 json.dump(config, open(path, "w"), indent=2)
 PY
   echo "ok    Cursor hook: stop -> flo sync (Cursor reads the flo skill from ~/.claude/skills)"
@@ -118,7 +133,9 @@ fi
 # Codex: no @import in AGENTS.md, so BRAIN.md is copied into a marker block (rerun after editing
 # it), and the skill is linked where Codex looks for user skills. Skipped until Codex is installed.
 if [ -d "$HOME/.codex" ]; then
-  replace_block "$HOME/.codex/AGENTS.md" "flo brain" "$(cat "$REPO/BRAIN.md")"
+  replace_block "$HOME/.codex/AGENTS.md" "flo brain" "$(cat "$REPO/BRAIN.md")
+
+$WHERE"
   mkdir -p "$HOME/.codex/skills"
   ln -sfn "$REPO/skill" "$HOME/.codex/skills/flo"
   echo "ok    Codex: BRAIN.md in ~/.codex/AGENTS.md, skill linked"
@@ -133,15 +150,17 @@ fi
 if [ -d "$HOME/.gemini/antigravity-cli" ]; then
   mkdir -p "$HOME/.gemini/config/skills"
   python3 - "$HOME/.gemini/config/hooks.json" "$FLO" <<'PY'
-import json, os, sys
+import json, os, shlex, sys
 path, flo = sys.argv[1:]
 config = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
-config["flo"] = {"Stop": [{"type": "command", "command": f"{flo} sync --quiet >&2; echo '{{}}'",
+config["flo"] = {"Stop": [{"type": "command", "command": f"{shlex.quote(flo)} sync --quiet >&2; echo '{{}}'",
                            "timeout": 30}]}
 json.dump(config, open(path, "w"), indent=2)
 PY
   ln -sfn "$REPO/skill" "$HOME/.gemini/config/skills/flo"
-  replace_block "$HOME/.gemini/GEMINI.md" "flo brain" "$(cat "$REPO/BRAIN.md")"
+  replace_block "$HOME/.gemini/GEMINI.md" "flo brain" "$(cat "$REPO/BRAIN.md")
+
+$WHERE"
   echo "ok    Antigravity hook: Stop -> flo sync, skill linked, BRAIN.md in ~/.gemini/GEMINI.md"
 else
   echo "skip  Antigravity CLI not installed (rerun this script after running agy once)"

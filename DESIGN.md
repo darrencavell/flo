@@ -14,7 +14,7 @@ you type is the one that reads it back.
 
 ## Repositories: code and data are separate
 
-`~/Documents/flo` is the code. `workflows/` lives in one or more **data roots**:
+The flo clone is the code, wherever it was cloned (`flo config home`). `workflows/` lives in one or more **data roots**:
 
 ```toml
 # config.local.toml — gitignored, machine-local
