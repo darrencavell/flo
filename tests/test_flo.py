@@ -1583,6 +1583,58 @@ class Redaction(unittest.TestCase):
                        "glsa_" + "z" * 24):
             self.assertScrubbed(f"token is {secret} here")
 
+    def test_more_provider_formats_go(self):
+        # Same-shape invented values, one per format.
+        for secret in ("sk-proj-" + "Ab1_Cd2-" * 8, "sk-svcacct-" + "Ab1_Cd2-" * 8,
+                       "sk_live_" + "51HabcDEF" * 4, "rk_test_" + "51HabcDEF" * 4,
+                       "whsec_" + "abcDEF123" * 4, "hf_" + "aBcDeFgHiJ" * 4,
+                       "SG." + "aBcDeFgHiJkLmNoPqRsTuV" + "." + "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789",
+                       "shpat_" + "0123456789abcdef" * 2, "pypi-AgEIcHlwaS5vcmc" + "aBcDeF12_-" * 6,
+                       "dop_v1_" + "0123456789abcdef" * 4, "dapi" + "0123456789abcdef" * 2,
+                       "lin_api_" + "aBcDeFgHiJ" * 4, "GOCSPX-" + "aB3_dE6-gH9" * 3,
+                       "ya29." + "a0AfB_byC" * 5,
+                       "https://hooks.slack.com/services/T01ABCDEF/B02GHIJKL/aBcDeFgHiJkLmNoPqRsTuVwX",
+                       "https://discord.com/api/webhooks/1234567890/" + "aBcDeFgHiJ" * 3):
+            out = self.assertScrubbed(f"value {secret} end")
+            self.assertNotIn(secret, out)
+
+    def test_json_keys_are_quoted_and_still_count(self):
+        self.assertScrubbed('{"password": "hunter2xyz9"}', keep=['"password"'])
+        self.assertScrubbed('{"api_key":"9f8e7d6c5b4a39281706"}')
+        self.assertScrubbed("{'client_secret': 'F1qHbiYmfhH1NLwy'}")
+
+    def test_service_account_key_inside_a_json_string(self):
+        line = ('"private_key": "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBg'
+                + "kqhkiG9w0BAQEF" * 8 + '\\n-----END PRIVATE KEY-----\\n",')
+        self.assertNotIn("kqhkiG9w0BAQEF", redact.scrub(line))
+
+    def test_any_private_key_label(self):
+        self.assertScrubbed("-----BEGIN ENCRYPTED PRIVATE KEY-----\n" + "MIIEvQIBADANBg" * 10
+                            + "\n-----END ENCRYPTED PRIVATE KEY-----")
+
+    def test_aws_credentials_file(self):
+        out = redact.scrub("[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n"
+                           "aws_secret_access_key = qFtcdRTpiMWJH/U0LITCH/vSbXjpOPVf98Mk7H\n"
+                           "region = us-east-1\n")
+        self.assertNotIn("wJalrXUtnFEMI", out)
+        self.assertIn("region = us-east-1", out)
+
+    def test_azure_connection_string_keeps_its_shape(self):
+        out = self.assertScrubbed("DefaultEndpointsProtocol=https;AccountName=acct;AccountKey="
+                                  + "aBcD1234+/" * 8 + "==;EndpointSuffix=core.windows.net",
+                                  keep=["AccountName=acct", "EndpointSuffix="])
+        self.assertNotIn("aBcD1234", out)
+
+    def test_spaced_assignment_in_code_survives(self):
+        for code in ("password = getPassword2()",
+                     "token = self.token2_value_long",
+                     'secret_key = os.environ["X"]',
+                     "secret_key = some_function_name_here",
+                     "auth_token = 12",
+                     "max_tokens = 4096",
+                     "risk-assessment-for-the-quarterly-report-2026-q3"):
+            self.assertKept(code)
+
     def test_authorization_headers_keep_their_scheme(self):
         out = self.assertScrubbed("Authorization: Basic c3ZjX3J1bm5lcjpzb3h3eXhldmVwbA==",
                                   keep=["Authorization:", "Basic"])

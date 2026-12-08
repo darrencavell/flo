@@ -84,9 +84,11 @@ def _whole_rule(pattern, kind, flags=0):
 RULES = (
     # A key block, but only with real base64 between the markers — Java that merely names the
     # markers to strip them is code, and has to survive.
-    _whole_rule(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"
-                r"[\r\n\s]+[A-Za-z0-9+/=\s]{100,}?"
-                r"-----END (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----", "private-key"),
+    # Any label before PRIVATE KEY (RSA, EC, OPENSSH, ENCRYPTED, …), and the escaped `\n` a key
+    # carries inside a JSON string such as a GCP service-account file.
+    _whole_rule(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+                r"(?:[\r\n\s]|\\n)+(?:[A-Za-z0-9+/=\s]|\\n){100,}?"
+                r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----", "private-key"),
 
     _whole_rule(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "jwt"),
 
@@ -96,7 +98,24 @@ RULES = (
     _whole_rule(r"\bglpat-[A-Za-z0-9_-]{20,}", "gitlab-pat"),
     _whole_rule(r"\bglsa_[A-Za-z0-9_]{20,}", "grafana-token"),
     _whole_rule(r"\bsk-ant-[A-Za-z0-9_-]{20,}", "anthropic-key"),
+    # Project, service-account and admin keys carry `-` and `_`; the legacy shape is alphanumeric.
+    _whole_rule(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}", "openai-key"),
     _whole_rule(r"\bsk-[A-Za-z0-9]{32,}", "openai-key"),
+    _whole_rule(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{20,}", "stripe-key"),
+    _whole_rule(r"\bwhsec_[A-Za-z0-9]{24,}", "stripe-webhook-secret"),
+    _whole_rule(r"\bhf_[A-Za-z0-9]{30,}", "huggingface-token"),
+    _whole_rule(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}", "sendgrid-key"),
+    _whole_rule(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}", "shopify-token"),
+    _whole_rule(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}", "pypi-token"),
+    _whole_rule(r"\bdo[opr]_v1_[a-f0-9]{64}", "digitalocean-token"),
+    _whole_rule(r"\bdapi[a-f0-9]{32}", "databricks-token"),
+    _whole_rule(r"\blin_api_[A-Za-z0-9]{40}", "linear-key"),
+    _whole_rule(r"\bGOCSPX-[A-Za-z0-9_-]{28}", "google-oauth-secret"),
+    _whole_rule(r"\bya29\.[A-Za-z0-9_-]{20,}", "google-oauth-token"),
+    _whole_rule(r"https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,}",
+                "slack-webhook"),
+    _whole_rule(r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}",
+                "discord-webhook"),
     _whole_rule(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", "aws-key-id"),
     _whole_rule(r"\bxox[baprs]-[A-Za-z0-9-]{10,}", "slack-token"),
     _whole_rule(r"\bAIza[0-9A-Za-z_-]{35}\b", "google-key"),
@@ -105,6 +124,9 @@ RULES = (
     # Authorization headers, keeping the scheme so the shape of the request stays readable.
     _value_rule(r"(?:Bearer|BEARER|bearer)\s+([A-Za-z0-9\-._~+/]{16,}={0,2})", "bearer"),
     _value_rule(r"(?:Basic|BASIC|basic)\s+([A-Za-z0-9+/]{16,}={0,2})", "basic-auth"),
+
+    # Azure storage and Service Bus connection strings: `AccountKey=…;` / `SharedAccessKey=…;`.
+    _value_rule(r"\b(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{20,}={0,2})", "azure-key", flags=0),
 
     # TOTP seeds, as handed out in otpauth:// enrolment URIs.
     _value_rule(r"[?&]secret=([A-Z2-7]{16,})", "totp-seed"),
@@ -117,7 +139,9 @@ RULES = (
     # The quote is captured and back-referenced so either style is one group, not two. The leading
     # lookbehind stands in for \b, which does not fire after an underscore and so would miss the
     # DB_PASSWORD / MY_API_KEY spelling that env files are full of.
-    _value_rule(r"""(?<![A-Za-z0-9])""" + KEYS + r"""\b\s*[:=]\s*(["'])([^"'\n]{6,})\1""",
+    # The key may itself be quoted, which is how every JSON and most YAML spell it:
+    # `{"password": "…"}`.
+    _value_rule(r"""(?<![A-Za-z0-9])""" + KEYS + r"""\b["']?\s*[:=]\s*(["'])([^"'\n]{6,})\1""",
                 "secret", group=2),
 
     # Unquoted, `=`: env files, docker-compose, CLI flags. No spaces are allowed around the `=`,
@@ -129,6 +153,14 @@ RULES = (
     # after the colon is required so this cannot fire on a URL port or a timestamp, and the value
     # must be longer than the `=` form since bare `key: value` prose is so much more common.
     _value_rule(r"""(?<![A-Za-z0-9])""" + KEYS + r"""\b:[ \t]+([^\s"'<>,;&()#]{8,})""", "secret"),
+
+    # Unquoted, ` = ` with spaces: INI files, and so `~/.aws/credentials`, which is laid out exactly
+    # like that. Spaced `=` is also how code assigns, so the value must look like a token rather
+    # than an expression: 16 or more token characters with a digit in them, then the end of the
+    # value. `password = getPassword()` and `token = self.token` stop at `(` or carry no digit.
+    _value_rule(r"""(?<![A-Za-z0-9])""" + KEYS
+                + r"""\b[ \t]+=[ \t]+(?=[A-Za-z0-9+/=_.-]*\d)([A-Za-z0-9+/=_.-]{16,})(?=[ \t]*(?:$|[\r\n#;]))""",
+                "secret", flags=re.I | re.M),
 )
 
 
