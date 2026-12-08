@@ -11,9 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # The harness's own UI commands, shared because every agent has roughly these and none of them is
-# work. The archive held 90 `/clear`, 39 `/model` and a scatter of `/login`, `/mcp`, `/usage` and
-# `/resume` recorded as if someone had asked for them, plus three sessions that were nothing else. A
-# skill invocation is kept: `/code-review` or `/flo` is a real instruction.
+# work: without this, `/clear` and `/model` were recorded as if someone had asked for them. A skill
+# invocation is kept: `/code-review` or `/flo` is a real instruction.
 UI_COMMANDS = frozenset("""
     add-dir agents approvals bashes clear compact config context cost diff doctor exit export fast
     feedback help hooks ide init install-github-app login logout mcp memory mention

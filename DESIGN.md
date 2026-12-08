@@ -4,6 +4,10 @@ flo records every agent chat (Claude Code, Cursor, Codex, Antigravity) into a fo
 command for finding what was said before. This document describes the current design only; `git log`
 on it is the changelog.
 
+Figures quoted here (session counts, invocations, sizes) are a snapshot of the author's own archive
+at the time each decision was made. They explain why the decision went the way it did; they are not
+kept up to date.
+
 ## The rule everything follows
 
 **No new habit.** The first version asked you to `cd` into a ticket folder, start the agent there,
@@ -283,10 +287,14 @@ Three mechanisms, in order:
 1. **A literals denylist** — `~/.config/flo/redact-literals.txt`, created 0600, outside every repo.
    For values only a human can recognise: one quoted bare in prose, or a chat about the leak itself.
    Nothing in that text marks it as a secret, so no pattern can catch it.
-2. **Self-identifying provider formats** — `ghp_`, `glpat-`, `sk-ant-`, `AKIA`, `xoxb-`, `AIza`,
-   JWTs, PEM private-key blocks. These run first, so a GitHub token in `token = "ghp_…"` is
-   labelled as what it is.
-3. **Generic assignment rules** — a secret-ish key with a literal on the right.
+2. **Self-identifying provider formats** — GitHub, GitLab, Anthropic, OpenAI, AWS, Stripe, Slack,
+   Google, Hugging Face and others (`RULES` in `flo/redact.py` is the list), JWTs, private-key
+   blocks including one escaped inside a JSON string, webhook URLs and Azure connection strings.
+   These run first, so a GitHub token in `token = "ghp_…"` is labelled as what it is.
+3. **Generic assignment rules** — a secret-ish key with a literal on the right, in the shapes a
+   transcript quotes: code (`= "…"`), env files (`KEY=…`), YAML (`key: …`), JSON (`"key": "…"`) and
+   INI files such as `~/.aws/credentials` (`key = …`, accepted only when the value looks like a
+   token).
 
 Two rules, both learned from a scan that produced more noise than signal:
 
@@ -315,8 +323,8 @@ when it finds something.
 What was removed, and what the archive said about it: `flo new` (2 invocations, both October),
 `flo thread` (9), `flo related` (1), `flo clip` (0 — all 62 `assets/` folders were empty), and
 `flo "<anything>"`, which drove an agent and wrote a change log (every one of its 55 logs is from
-August or September). That last one took `runner.py` and most of `terminal.py` with it.
-`flo migrate`, the one-time conversion to this layout, went once every archive had been through it.
+August or September), and took `runner.py` with it. `flo migrate`, the one-time conversion to
+this layout, went once every archive had been through it.
 
 **There is no `SessionStart` hook.** `flo brief --hook` injected a brief only when the cwd sat
 inside a chat folder or the branch carried a ticket id — at most 11 of 433 sessions, and in a flat

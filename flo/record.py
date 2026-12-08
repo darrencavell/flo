@@ -6,15 +6,12 @@ the session's own `session.md`. The date and start time come first so `ls` sorts
 the slug comes from the session's own title; `sid8` is the first eight characters of the agent's
 session id, which makes the name unique without a counter and traceable back to the source transcript.
 
-Nothing groups folders. An earlier design filed sessions into shared folders and linked those into
-threads, routing by cwd, git branch or a ticket id guessed out of the prompt text. The archive says
-why that went: 412 of 433 sessions had no git branch and 403 started in a bare home directory, so
-the guess had nothing to work from, and 22 of 27 thread indexes held exactly one chat. Where it did
-fire it fired on a ticket id, which is a detail of the work rather than a way to organise it.
+Nothing groups folders and nothing routes a session anywhere; DESIGN.md ("One session, one
+folder") says why.
 
 **Recall is search, not structure.** `workflows/INDEX.md` is one line per session — date, folder,
 title, summary — regenerated from the folders on every sync, so it cannot drift. It is a search
-index and not context: at 400 sessions it is already ~15k tokens, so nothing ever prints it whole.
+index and not context: it grows with every session, so nothing ever prints it whole.
 `brief()` greps it and returns the matching lines.
 
 Code and data are separate repos. `roots.code` is the code clone; `roots.read` are the repos

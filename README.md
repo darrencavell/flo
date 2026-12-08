@@ -2,12 +2,34 @@
 
 Every agent chat recorded, and one command for finding what was said before.
 
-You keep working the way you do: open Claude Code, Cursor, Codex or Antigravity (`agy`) anywhere, talk to it. flo copies
-every session into a folder of its own, summarises it once it is finished, and keeps a searchable
-index over the lot. Nothing to remember, nothing to file.
+You keep working the way you do: open Claude Code, Cursor, Codex or Antigravity (`agy`) anywhere and
+talk to it. flo keeps a copy of every session and lets you, or the agent, find it again:
 
-- **Why it is built this way:** [DESIGN.md](DESIGN.md)
-- **Every command, with examples:** `flo help`
+```console
+$ flo brief billing-portal
+flo: 2 session(s) matching 'billing-portal', newest first:
+
+---
+- 2026-11-18 · `20261118-141502-billing-portal-retry-on-timeout-5c2e91d0` · Billing portal retries
+  on gateway timeout — Added a capped retry around the payment call; the 504s were the gateway, not us.
+- 2026-11-04 · `20261104-093011-why-billing-portal-tests-flake-b81f3a27` · Why billing-portal tests
+  flake — Flaky tests came from a shared clock; froze it per test, PROJ-123 closed.
+---
+```
+
+(Wrapped here for reading: flo prints one line per session, then a short note on how to open one.)
+
+## How it works
+
+- **Recorded when a session ends.** A hook copies the transcript into a folder of its own in a git
+  repo you choose, with credentials redacted. No model call, nothing for you to do.
+- **Summarised once a day.** A daily job asks your agent's own CLI (Haiku by default) for a short
+  summary and title of each finished session.
+- **Found by searching.** `flo brief <term>` searches one line per session. The installer tells
+  each agent about flo (through `BRAIN.md` or the flo skill), so when you mention a ticket, a repo or
+  a topic, the agent searches there first.
+
+Why it is built this way: [DESIGN.md](DESIGN.md). Every command, with examples: `flo help`.
 
 ## Requirements
 
@@ -89,30 +111,8 @@ Read this before you install it on a work machine.
   same provider your agent already talks to.
 - **flo never pushes.** Commits stay in the local data repo. If you add a remote to sync between
   machines, make it **private**, and check your company's policy on where work transcripts may be
-  stored before you do.
-
-### Where the sessions are kept
-
-Code and data are separate repositories, so one code clone can serve a work data repo on one machine
-and a personal one on another. To search another machine's archive, clone its data repo (from your
-private remote) and add it to `read`:
-
-```bash
-flo config read ~/Documents/flo-work:~/Documents/flo-personal   # searched, in order
-flo config write ~/Documents/flo-work                            # this machine records here
-```
-
-`read` is an ordered list and every lookup spans all of it — that is how a machine searches the
-other machine's archive without ever writing to it. `write` is **one** path, the root this machine
-records into, and is always readable whether or not it is listed. `FLO_DATA` overrides both for one
-shell.
-
-These are the only settings **not** committed: they live in `config.local.toml`, which is gitignored,
-because which data repo a machine records into is a property of the machine. Everything else in
-`config.toml` is shared.
-
-Each root keeps its own `.flo/sync-state.json`, so two machines sharing one data repo never clobber
-each other's idea of what has been recorded.
+  stored before you do. [docs/multi-machine.md](docs/multi-machine.md) covers using more than one
+  machine.
 
 ## Commands
 
@@ -142,6 +142,7 @@ tests/                          python3 -m unittest discover -s tests;
                                 tests/install_roundtrip.sh for the two scripts below
 install.sh, uninstall.sh        set flo up on this machine, and take it off again
 BRAIN.md                        what every agent is told about flo
+DESIGN.md, docs/                why it is built this way; using it on more than one machine
 config.toml                     settings shared by every machine (created by flo config)
 config.local.toml               this machine's read/write roots, gitignored
 ```
@@ -156,10 +157,8 @@ workflows/INDEX.md              one line per session, derived on every sync
 .flo/                           machine-local state and locks, gitignored
 ```
 
-The folder name is the date, the local start time, a slug from the session's own title, and the
-first eight characters of the agent's session id — unique without a counter, and traceable back to
-the source transcript. Folders recorded before the start time was added keep their
-`<YYYYMMDD>-<slug>-<sid8>` name.
+The folder name is the date, the local start time, a slug from the session's title, and the first
+eight characters of the agent's session id. [DESIGN.md](DESIGN.md) explains each part.
 
 ## Rules that matter
 

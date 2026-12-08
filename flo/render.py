@@ -16,7 +16,7 @@ from pathlib import Path
 from . import agents, record, redact
 
 MAX_TEXT_BYTES = 64 * 1024         # per prompt, reply or thought
-MAX_RESULT_BYTES = 16 * 1024       # per tool output or written file: results were 58% of the archive
+MAX_RESULT_BYTES = 16 * 1024       # per tool output or written file, most of a transcript's bytes
 RESULT_LINES = 15                  # lines of tool output shown before the rest folds away
 TURN_LINES = 300                   # past this, the agent's next call opens a new turn to read alone
 
@@ -326,9 +326,9 @@ def replace_summary(text, summary, title):
 
 
 # --- reading a transcript flo already wrote ---------------------------------------------------
-# Claude Code prunes its own transcripts: 389 of 417 recorded sessions no longer have a source on
-# this machine, and none recorded on the other machine ever will. Re-rendering one must therefore
-# work from the copy flo already holds, which is the only copy left.
+# Claude Code prunes its own transcripts, and a session recorded on another machine never had a
+# source here. Re-rendering one must therefore work from the copy flo already holds, which is often
+# the only copy left.
 
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 

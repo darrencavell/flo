@@ -63,9 +63,8 @@ PY
 }
 
 # A symlink is the whole installation: `flo` on PATH works in any shell, including one whose rc file
-# nix builds read-only. There used to be a flo() shell function here too, whose only job was to cd
-# into the folder `flo new` printed; `flo new` is gone, so the function is removed rather than left
-# shadowing the binary.
+# nix builds read-only. Older installs also put a flo() function in the rc file; it is removed below
+# so it cannot shadow the binary.
 RCFILE="${FLO_RCFILE:-$HOME/.zshrc}"
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$FLO" "$HOME/.local/bin/flo"

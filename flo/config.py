@@ -27,8 +27,6 @@ LOCAL_KEYS = ("read", "write")                              # config.local.toml,
 ALL_KEYS = KEYS + LOCAL_KEYS
 ENVIRONMENT = {"agent": "FLO_AGENT", "model": "FLO_MODEL", "summary_model": "FLO_SUMMARY_MODEL"}
 DEFAULT_AGENT = "claude"
-# `brain_model` used to be here (Opus): it filed the inbox 40 chats at a time and wrote the
-# state-of-play blocks. Flat folders need neither, so the summary is the only model call left.
 MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku"}}
 
 

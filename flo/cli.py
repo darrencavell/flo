@@ -166,12 +166,8 @@ def cmd_brief(args):
     reject_unknown_flags("brief", args)
     term = args[0] if args else None
     if hook:
-        # SessionStart. There is deliberately nothing here: BRAIN.md already tells the agent to run
-        # `flo brief <term>` when a piece of work is named, and that is what produced every real use
-        # of it. The old hook injected a brief only when the cwd sat inside a chat folder or the
-        # branch carried a ticket id, which matched 11 of 433 sessions — and in a flat archive it
-        # would match none. Injecting the recent list into every throwaway session instead would be
-        # a fixed cost on all of them to serve the few where it matters.
+        # Accepted and ignored, so a SessionStart hook left by an older install does nothing. Recall
+        # comes from BRAIN.md instead; DESIGN.md ("There is no SessionStart hook") says why.
         return
     print(record.brief(term, days=days or record.BRIEF_DAYS))
 
