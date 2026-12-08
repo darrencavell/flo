@@ -205,13 +205,13 @@ def cmd_config(args):
         for key in config.ALL_KEYS:
             value, source = config.lookup(key)
             print(f"{key} = {value or '-'}   ({source})")
-        print(f"home = {record.ROOT}   (this code clone; read-only)")
+        print(f"home = {record.roots.code}   (this code clone; read-only)")
         return
     if args[0] == "home":
         # Read-only: where this clone is, so docs and agents never need a hard-coded path.
         if len(args) > 1:
             die("home is where this clone is; move the clone and rerun install.sh to change it")
-        print(record.ROOT)
+        print(record.roots.code)
         return
     if len(args) == 1 and args[0] in config.ALL_KEYS:
         # one key, bare value: what a script wants, such as install.sh checking the roots
@@ -276,8 +276,8 @@ RETIRED = {
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if record.ROOT_ERROR:
-        die(record.ROOT_ERROR)
+    if record.roots.error:
+        die(record.roots.error)
     if args and args[0] in ("help", "-h", "--help"):
         topic = args[1] if len(args) > 1 else "flo"
         print(HELP.get(topic, HELP["flo"]))

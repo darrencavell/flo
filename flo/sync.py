@@ -43,7 +43,7 @@ PROMPT_MARK = "[flo]"              # flo's own calls start with it, and flo neve
 def state_path():
     """Per data root: `.flo/` is gitignored, so the state is machine-local and a second machine
     sharing a data repo keeps its own."""
-    return record.STATE / "sync-state.json"
+    return record.roots.state / "sync-state.json"
 
 
 def load_state():
@@ -73,10 +73,10 @@ def recorded(path):
 def in_data(name):
     """A recorded relative path back to a real file, resolved across every root: the path is stored
     as its own repo sees it, so the same string can name a file in either one."""
-    for root in record.READ_ROOTS:
+    for root in record.roots.read:
         if (root / name).exists():
             return root / name
-    return record.WRITE / name
+    return record.roots.write / name
 
 
 def split_trailer(text, key, fallback):
@@ -502,11 +502,11 @@ def sync(quiet=False, only=None):
     if not quiet:
         if synced:
             print(f"flo sync: {synced} session(s) recorded")
-        if record.WRITE == record.ROOT:
+        if record.roots.write == record.roots.code:
             # The unconfigured fallback. Harmless on a deliberate single-repo install, an accident
             # on a split one: config.local.toml is gitignored, so a fresh clone of the code has no
             # data root and records transcripts into the code clone itself.
-            print(f"flo sync: recording into the code repo ({record.ROOT}), because no data root "
+            print(f"flo sync: recording into the code repo ({record.roots.code}), because no data root "
                   f"is configured. Set one with: flo config write <path>")
     return synced
 

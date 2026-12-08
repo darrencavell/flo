@@ -7,6 +7,7 @@ has no cwd: that is the conversation's workspace in conversation_summaries.db.
 
 Capture only. The sibling transcript.jsonl double-quotes string arguments, so the _full one is read.
 """
+import contextlib
 import json
 import re
 import sqlite3
@@ -29,7 +30,8 @@ def conversations():
     """conversation id -> (workspace uris, parent id) from agy's own index, or {} when it is
     missing or locked."""
     try:
-        with sqlite3.connect(f"file:{SUMMARIES}?mode=ro", uri=True) as db:
+        # `with connect()` alone commits but never closes, and leaks the handle until GC.
+        with contextlib.closing(sqlite3.connect(f"file:{SUMMARIES}?mode=ro", uri=True)) as db:
             rows = db.execute("select conversation_id, workspace_uris, parent_conversation_id "
                               "from conversation_summaries").fetchall()
     except sqlite3.Error:

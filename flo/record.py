@@ -17,13 +17,14 @@ title, summary — regenerated from the folders on every sync, so it cannot drif
 index and not context: at 400 sessions it is already ~15k tokens, so nothing ever prints it whole.
 `brief()` greps it and returns the matching lines.
 
-Code and data are separate repos. ROOT is the code clone; READ_ROOTS are the repos holding
-workflows/, and WRITE is the one this machine records into. Reads resolve across all of them, so a
+Code and data are separate repos. `roots.code` is the code clone; `roots.read` are the repos
+holding workflows/, and `roots.write` is the one this machine records into. Reads resolve across all of them, so a
 session recorded on another machine is still found here, and `write` is a single path because two
 write roots would either duplicate every session or silently pick one.
 """
 import collections
 import contextlib
+import dataclasses
 import datetime as dt
 import fcntl
 import os
@@ -33,7 +34,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+CODE = Path(__file__).resolve().parent.parent   # this clone, wherever it was put
 
 INDEX_FILE = "INDEX.md"          # derived, at the root of each repo's workflows/
 SESSION_FILE = "session.md"      # the one file a session folder holds
@@ -52,8 +53,6 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 # --- roots ----------------------------------------------------------------------------------
 
 _cache = {}
-
-ROOT_ERROR = None               # a configuration problem to report before any command runs
 
 
 def forget():
@@ -82,7 +81,7 @@ def as_paths(value):
 
 
 def config_roots(root):
-    """(read roots, write root) as configured, or ([], None).
+    """(read roots, write root, error) as configured, or ([], None, None).
 
     The current shape is `read = [...]` and `write = "..."`. The old `data` key still works and
     means what it always did: reads span every entry, writes go to the first.
@@ -90,7 +89,6 @@ def config_roots(root):
     `write` takes exactly one path. A one-element list is accepted, for symmetry with `read`; two or
     more is a configuration error rather than a silent choice of one, because two write roots would
     either duplicate every session or quietly drop half of them."""
-    global ROOT_ERROR
     for name in CONFIG_FILES:
         try:
             with open(Path(root) / name, "rb") as handle:
@@ -99,56 +97,88 @@ def config_roots(root):
             continue
         if "read" in values or "write" in values:
             write = as_paths(values.get("write"))
-            if len(write) > 1:
-                ROOT_ERROR = (f"{name}: write takes one path, got {len(write)}. Two write roots "
-                              f"would duplicate every session — put the rest in read = [...].")
-            return as_paths(values.get("read")), (write[0] if write else None)
+            error = (f"{name}: write takes one path, got {len(write)}. Two write roots would "
+                     f"duplicate every session — put the rest in read = [...]."
+                     if len(write) > 1 else None)
+            return as_paths(values.get("read")), (write[0] if write else None), error
         if values.get("data"):
-            roots = as_paths(values["data"])
-            return roots, (roots[0] if roots else None)
-    return [], None
+            found = as_paths(values["data"])
+            return found, (found[0] if found else None), None
+    return [], None, None
 
 
-def resolve_roots(root):
-    """(read roots, write root). FLO_DATA overrides config and means the old shape: write to the
-    first, read all of them. With nothing configured, data stays in the code clone — flo's original
-    single-repo shape, and still what a fresh install does.
+@dataclasses.dataclass(frozen=True)
+class Roots:
+    """Where flo reads and writes: one value, replaced whole, so its paths can never disagree.
 
-    The write root is always readable: listing it under `read` is optional, never required."""
-    override = as_paths(os.environ.get("FLO_DATA", ""))
-    reads, write = (override, override[0] if override else None) if override else config_roots(root)
-    if not reads and not write:
-        here = Path(root).resolve()
-        return [here], here
-    write = write or reads[0]
-    return ([write] + [r for r in reads if r != write]), write
+    `read` always starts with `write`: the write root is readable whether or not it is listed."""
+    code: Path                    # the code clone
+    read: tuple                   # every data root searched, write root first
+    write: Path                   # the one data root this machine records into
+    error: str | None = None      # a configuration problem to report before any command runs
+
+    @property
+    def workflows(self):
+        return self.write / "workflows"
+
+    @property
+    def state(self):
+        """Machine-local: `.flo/` is gitignored, so a second machine sharing the repo keeps its own."""
+        return self.write / ".flo"
+
+    @classmethod
+    def of(cls, code, read, write=None, error=None):
+        """Roots from explicit paths. `write` defaults to the first of `read`."""
+        read = [Path(p).resolve() for p in read]
+        write = Path(write).resolve() if write else read[0]
+        return cls(Path(code).resolve(), (write, *[r for r in read if r != write]), write, error)
+
+    @classmethod
+    def configured(cls, code):
+        """Roots as this machine is configured. FLO_DATA overrides config and means the old shape:
+        write to the first, read all of them. With nothing configured, data stays in the code clone
+        — flo's original single-repo shape, and still what a fresh install does."""
+        override = as_paths(os.environ.get("FLO_DATA", ""))
+        reads, write, error = (override, None, None) if override else config_roots(code)
+        if not reads and not write:
+            return cls.of(code, [code], error=error)
+        return cls.of(code, reads or [write], write, error)
 
 
-def set_root(root=None, data=None, write=None):
-    """Points flo at a code clone and its data roots. Called once on import; tests call it again to
-    run against temporary repos, passing `data` for the read roots and `write` to record into one
-    that is not the first."""
-    global ROOT, READ_ROOTS, WRITE, WORKFLOWS, STATE
-    if root is not None:
-        ROOT = Path(root).resolve()
-    if data:
-        READ_ROOTS = [Path(p).resolve() for p in data]
-        WRITE = Path(write).resolve() if write else READ_ROOTS[0]
-        READ_ROOTS = [WRITE] + [r for r in READ_ROOTS if r != WRITE]
-    else:
-        READ_ROOTS, WRITE = resolve_roots(ROOT)
-    WORKFLOWS = WRITE / "workflows"
-    STATE = WRITE / ".flo"
+roots = Roots.configured(CODE)
+
+
+def set_root(code=None, data=None, write=None):
+    """Points flo at a code clone and its data roots: `data` for the read roots, `write` to record
+    into one that is not the first; with no `data`, as configured. Returns the Roots it replaced."""
+    global roots
+    previous = roots
+    code = Path(code).resolve() if code is not None else roots.code
+    roots = Roots.of(code, data, write) if data else Roots.configured(code)
     forget()
+    return previous
 
 
-set_root()
+@contextlib.contextmanager
+def using(code=None, data=None, write=None):
+    """set_root() for the length of a block, then back to what was there before."""
+    previous = set_root(code, data, write)
+    try:
+        yield roots
+    finally:
+        _restore(previous)
+
+
+def _restore(previous):
+    global roots
+    roots = previous
+    forget()
 
 
 def repos():
     """Every repo flo commits to, longest path first so a data root inside another is matched before
     its parent."""
-    ordered = list(dict.fromkeys([*READ_ROOTS, ROOT]))
+    ordered = list(dict.fromkeys([*roots.read, roots.code]))
     return sorted(ordered, key=lambda path: len(str(path)), reverse=True)
 
 
@@ -169,19 +199,19 @@ def relative_to_root(path):
 
 def workflow_dirs():
     """Every workflows/ directory, write root first."""
-    return [root / "workflows" for root in READ_ROOTS]
+    return [root / "workflows" for root in roots.read]
 
 
 def writable(path):
     """Whether flo may rewrite `path`: only the write root is ever modified, so a second root can be
     searched from this machine without this machine editing it."""
-    return owning_root(path) == WRITE
+    return owning_root(path) == roots.write
 
 
 def ensure_data_root(root=None):
     """A data root carries its own .gitignore: machine-local state never commits. Written on first
     use, so a bare `git clone` of a data repo is enough to start."""
-    root = Path(root or WRITE)
+    root = Path(root or roots.write)
     ignore = root / ".gitignore"
     if not ignore.exists() and root.exists():
         ignore.write_text(".flo/\n.DS_Store\n")
@@ -266,7 +296,7 @@ def session_dir(name):
     for folder in workflow_dirs():
         if (folder / name / SESSION_FILE).is_file():
             return folder / name
-    return WORKFLOWS / name
+    return roots.workflows / name
 
 
 def session_exists(name):
@@ -295,7 +325,7 @@ def ensure_session_dir(name):
     folder = session_dir(name)
     if (folder / SESSION_FILE).is_file():
         return folder, False
-    ensure_data_root(owning_root(folder) or WRITE)
+    ensure_data_root(owning_root(folder) or roots.write)
     folder.mkdir(parents=True, exist_ok=True)
     forget()
     return folder, True
@@ -336,13 +366,13 @@ def index_line(folder):
 
 
 def index_path(root=None):
-    return (Path(root) if root else WRITE) / "workflows" / INDEX_FILE
+    return (Path(root) if root else roots.write) / "workflows" / INDEX_FILE
 
 
 def write_index(root=None):
     """Regenerates one root's index from its folders, newest first. Derived on every sync, so it
     cannot drift. Returns the path, or None when the root holds no sessions."""
-    root = Path(root or WRITE)
+    root = Path(root or roots.write)
     folder = root / "workflows"
     if not folder.is_dir():
         return None
@@ -363,7 +393,7 @@ def index_lines():
     if "index" in _cache:
         return _cache["index"]
     found = []
-    for root in READ_ROOTS:
+    for root in roots.read:
         path = index_path(root)
         if path.is_file():
             found += [line for line in path.read_text().splitlines() if line.startswith("- ")]
@@ -435,8 +465,8 @@ def brief(term=None, days=BRIEF_DAYS, limit=BRIEF_HITS):
 def ensure_state_dir():
     """.flo/ holds machine-local state; its own .gitignore keeps it out of every commit. It lives in
     the write root, so two machines sharing a code clone never share a sync state."""
-    STATE.mkdir(parents=True, exist_ok=True)
-    ignore = STATE / ".gitignore"
+    roots.state.mkdir(parents=True, exist_ok=True)
+    ignore = roots.state / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n")
 
@@ -448,7 +478,7 @@ def locked(name="repo", wait=True):
     wait=False it raises BlockingIOError instead of waiting. Not reentrant: never take the same lock
     twice in one process."""
     ensure_state_dir()
-    with open(STATE / f"{name}.lock", "w") as handle:
+    with open(roots.state / f"{name}.lock", "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         try:
             yield

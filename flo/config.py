@@ -33,7 +33,7 @@ MODEL_DEFAULTS = {"claude": {"model": "sonnet", "summary_model": "haiku"}}
 
 
 def path(local=False):
-    return record.ROOT / ("config.local.toml" if local else "config.toml")
+    return record.roots.code / ("config.local.toml" if local else "config.toml")
 
 
 def read(where):
@@ -67,8 +67,8 @@ def lookup(key, override=None):
 def roots(key):
     """(value, source) for `read` or `write`, taken from the roots record.py actually resolved, so
     what `flo config` prints is what flo will use rather than what the file says."""
-    value = (os.pathsep.join(str(root) for root in record.READ_ROOTS) if key == "read"
-             else str(record.WRITE))
+    value = (os.pathsep.join(str(root) for root in record.roots.read) if key == "read"
+             else str(record.roots.write))
     if os.environ.get("FLO_DATA", "").strip():
         return value, "FLO_DATA"
     for local in (True, False):

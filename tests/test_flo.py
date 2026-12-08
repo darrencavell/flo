@@ -2,6 +2,7 @@
 exercised by hand. Run: python3 -m unittest discover -s tests
 """
 import contextlib
+import dataclasses
 import io
 import json
 import multiprocessing
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 # flo renders timestamps, and names folders, in the machine's local time. The fixtures' expected
@@ -74,16 +76,21 @@ def command_prompt(name, args=""):
             f"<command-args>{args}</command-args>")
 
 
+def configured(code):
+    """(read roots, write root) as configured for the code clone at `code`."""
+    found = record.Roots.configured(code)
+    return list(found.read), found.write
+
+
 class RepoTest(unittest.TestCase):
     def setUp(self):
         self.repo = make_repo()
-        record.set_root(self.repo, [self.repo])
+        self.enterContext(record.using(self.repo, [self.repo]))
         self.cwd = os.getcwd()
 
     def tearDown(self):
         os.chdir(self.cwd)
         os.environ.pop("FLO_DATA", None)
-        record.ROOT_ERROR = None
 
 
 class AgentRoots(RepoTest):
@@ -180,25 +187,23 @@ class Roots(unittest.TestCase):
         self.mine = make_repo()
         self.theirs = make_repo()
         self.cwd = os.getcwd()
-        record.set_root(self.code, [self.mine, self.theirs])
+        self.enterContext(record.using(self.code, [self.mine, self.theirs]))
 
     def tearDown(self):
         os.chdir(self.cwd)
         os.environ.pop("FLO_DATA", None)
-        record.ROOT_ERROR = None
-        record.set_root(self.code, [self.code])
 
     def test_writes_go_to_the_write_root(self):
         record.ensure_session_dir("20261108-fresh-aaaaaaaa")
         self.assertTrue((self.mine / "workflows" / "20261108-fresh-aaaaaaaa").is_dir())
-        self.assertEqual(record.STATE, self.mine / ".flo")
+        self.assertEqual(record.roots.state, self.mine / ".flo")
         self.assertEqual(sync.state_path().parent, self.mine / ".flo")
 
     def test_write_need_not_be_listed_in_read(self):
         """`write` is always readable: listing it is optional, never required."""
         record.set_root(self.code, [self.theirs], write=self.mine)
-        self.assertEqual(record.WRITE, self.mine)
-        self.assertEqual(record.READ_ROOTS, [self.mine, self.theirs])
+        self.assertEqual(record.roots.write, self.mine)
+        self.assertEqual(record.roots.read, (self.mine, self.theirs))
 
     def test_reads_span_every_root(self):
         folder = self.theirs / "workflows" / "20261108-far-away-bbbbbbbb"
@@ -223,34 +228,32 @@ class Roots(unittest.TestCase):
     def test_new_read_write_keys(self):
         (self.code / "config.local.toml").write_text(
             f'read = ["{self.mine}", "{self.theirs}"]\nwrite = "{self.mine}"\n')
-        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+        self.assertEqual(configured(self.code), ([self.mine, self.theirs], self.mine))
 
     def test_write_is_prepended_to_read_when_omitted(self):
         (self.code / "config.local.toml").write_text(
             f'read = ["{self.theirs}"]\nwrite = "{self.mine}"\n')
-        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+        self.assertEqual(configured(self.code), ([self.mine, self.theirs], self.mine))
 
     def test_two_write_roots_are_a_configuration_error(self):
         """Two would either duplicate every session or silently drop half of them."""
         (self.code / "config.local.toml").write_text(
             f'read = ["{self.mine}"]\nwrite = ["{self.mine}", "{self.theirs}"]\n')
-        record.ROOT_ERROR = None
-        record.resolve_roots(self.code)
-        self.assertIn("write takes one path", record.ROOT_ERROR)
+        self.assertIn("write takes one path", record.Roots.configured(self.code).error)
 
     def test_the_old_data_key_still_means_what_it_meant(self):
         (self.code / "config.local.toml").write_text(
             f'data = "{self.mine}{os.pathsep}{self.theirs}"\n')
-        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+        self.assertEqual(configured(self.code), ([self.mine, self.theirs], self.mine))
 
     def test_flo_data_wins_over_the_config_file(self):
         (self.code / "config.local.toml").write_text(f'write = "{self.theirs}"\n')
-        self.assertEqual(record.resolve_roots(self.code), ([self.theirs], self.theirs))
+        self.assertEqual(configured(self.code), ([self.theirs], self.theirs))
         os.environ["FLO_DATA"] = f"{self.mine}{os.pathsep}{self.theirs}"
-        self.assertEqual(record.resolve_roots(self.code), ([self.mine, self.theirs], self.mine))
+        self.assertEqual(configured(self.code), ([self.mine, self.theirs], self.mine))
 
     def test_nothing_configured_keeps_everything_in_the_code_repo(self):
-        self.assertEqual(record.resolve_roots(self.code), ([self.code], self.code))
+        self.assertEqual(configured(self.code), ([self.code], self.code))
 
     def test_recording_where_workflows_is_gitignored_keeps_the_files_and_does_not_crash(self):
         """`git add` refuses an ignored path and fails the whole command. The code repo ignores
@@ -1120,7 +1123,7 @@ class Antigravity(AgentRoots):
         logs.mkdir(parents=True)
         path = logs / antigravity.TRANSCRIPT.name
         path.write_text("\n".join(json.dumps(step) for step in steps) + "\n")
-        with sqlite3.connect(antigravity.SUMMARIES) as db:
+        with contextlib.closing(sqlite3.connect(antigravity.SUMMARIES)) as db, db:
             db.execute("create table if not exists conversation_summaries (conversation_id text, "
                        "workspace_uris text, parent_conversation_id text)")
             db.execute("insert into conversation_summaries values (?, ?, ?)",
@@ -1296,8 +1299,8 @@ class Configuration(RepoTest):
 
     def test_home_is_the_code_clone_and_read_only(self):
         out, _, code = run_cli("config", "home")
-        self.assertEqual((code, out.strip()), (0, str(record.ROOT)))
-        self.assertIn(f"home = {record.ROOT}", run_cli("config")[0])
+        self.assertEqual((code, out.strip()), (0, str(record.roots.code)))
+        self.assertIn(f"home = {record.roots.code}", run_cli("config")[0])
         _, err, code = run_cli("config", "home", "/elsewhere")
         self.assertNotEqual(code, 0)
         self.assertIn("read-only", run_cli("help", "config")[0])
@@ -1350,8 +1353,9 @@ class Configuration(RepoTest):
         self.assertIn("keys:", err)
 
     def test_a_configuration_error_stops_before_any_command_runs(self):
-        record.ROOT_ERROR = "write takes one path, got 2."
-        _, err, code = run_cli("brief")
+        broken = dataclasses.replace(record.roots, error="write takes one path, got 2.")
+        with mock.patch.object(record, "roots", broken):
+            _, err, code = run_cli("brief")
         self.assertEqual(code, 1)
         self.assertIn("write takes one path", err)
 
