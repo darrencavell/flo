@@ -5,13 +5,12 @@ default. Model defaults depend on the agent: Claude gets haiku for summaries; an
 its own default model unless one is set, since model names are not portable between agents.
 
 `read` and `write` are the exceptions. They are not models, and they are **machine-local**: they say
-where workflows/ live, and a work machine records into flo-work while a personal one records into
-flo-personal, so a committed value would fight between them. They live in `config.local.toml`, which
-is gitignored and never committed. record.py reads them directly, because the roots have to resolve
+where workflows/ live, and each machine records into its own data repo, so a committed value would
+fight between machines. They live in `config.local.toml`, which is gitignored and never committed. record.py reads them directly, because the roots have to resolve
 before anything else can import.
 
-    read  = ["~/Documents/flo-personal", "~/Documents/flo-work"]
-    write = "~/Documents/flo-personal"
+    read  = ["~/Documents/flo-work", "~/Documents/flo-laptop"]
+    write = "~/Documents/flo-work"
 
 `read` is an ordered list and every lookup spans all of it. `write` is exactly one path, and is
 always readable whether or not it is listed. The older `data = "a:b"` key still works and means what

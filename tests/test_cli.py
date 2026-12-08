@@ -21,11 +21,15 @@ class Cli(AgentRoots):
         named = set(re.findall(r"^  flo (\w+)", cli.HELP["flo"], re.M))
         self.assertEqual(named - {"help"}, set(cli.COMMANDS))
 
-    def test_the_gone_commands_say_what_replaced_them(self):
-        for name in ("new", "thread", "related", "clip", "ask", "do"):
-            _, err, code = run_cli(name)
-            self.assertEqual(code, 1, name)
-            self.assertIn("is gone", err)
+    def test_a_retired_command_says_where_it_went(self):
+        _, err, code = run_cli("migrate")
+        self.assertEqual(code, 1)
+        self.assertIn("is gone", err)
+
+    def test_a_long_gone_command_is_just_unknown(self):
+        _, err, code = run_cli("ask")
+        self.assertEqual(code, 1)
+        self.assertIn("unknown command", err)
 
     def test_an_unknown_command_suggests_a_search(self):
         _, err, code = run_cli("billing-portal")

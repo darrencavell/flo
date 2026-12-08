@@ -1,12 +1,13 @@
 # Using flo on more than one machine
 
-Code and data are separate repositories, so one code clone can serve a work data repo on one machine
-and a personal one on another. To search another machine's archive, clone its data repo (from your
-private remote) and add it to `read`:
+Code and data are separate repositories, and each machine records into a data repo of its own. To
+search another machine's archive too, clone its data repo (from your private remote) and add it to
+`read`:
 
 ```bash
-flo config read ~/Documents/flo-work:~/Documents/flo-personal   # searched, in order
-flo config write ~/Documents/flo-work                            # this machine records here
+git clone <your private remote> ~/Documents/flo-laptop       # the other machine's archive
+flo config read ~/Documents/flo-work:~/Documents/flo-laptop   # searched, in order
+flo config write ~/Documents/flo-work                         # this machine records here
 ```
 
 `read` is an ordered list and every lookup spans all of it — that is how a machine searches the

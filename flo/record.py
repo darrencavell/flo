@@ -518,8 +518,34 @@ def commit_in(root, relative, removed, message):
             print(f"flo: git add failed in {root}, so nothing was committed there:\n"
                   f"{added.stderr.strip()}", file=sys.stderr)
     if gone:
-        subprocess.run([*git, "rm", "-q", "--cached", "--", *gone], check=True)
+        removed_ok = subprocess.run([*git, "rm", "-q", "--cached", "--", *gone], capture_output=True,
+                                    text=True)
+        if removed_ok.returncode != 0:
+            gone = []
+            print(f"flo: git rm failed in {root}:\n{removed_ok.stderr.strip()}", file=sys.stderr)
     if subprocess.run([*git, "diff", "--cached", "--quiet", "--", *relative, *gone]).returncode == 0:
         return
-    subprocess.run([*git, "commit", "-q", "--no-verify", "-m", message, "--", *relative, *gone],
-                   check=True)
+    done = subprocess.run([*git, "commit", "-q", "--no-verify", "-m", message, "--", *relative,
+                           *gone], capture_output=True, text=True)
+    if done.returncode != 0:
+        report_commit_failure(root, done.stderr)
+
+
+# What git says when it has no name or email to put on a commit.
+NO_IDENTITY = ("Please tell me who you are", "unable to auto-detect email address",
+               "empty ident name", "no email was given")
+
+
+def report_commit_failure(root, stderr):
+    """A failed commit never stops flo: the session is already written to disk, and that file is the
+    record. This runs inside an agent's Stop hook, so it says what happened and how to fix it in a
+    few lines rather than a traceback."""
+    print(f"flo: the session is saved in {root}, but git did not commit it.", file=sys.stderr)
+    if any(sign in stderr for sign in NO_IDENTITY):
+        print("     git has no name or email to commit with. Set them once, then commit what is\n"
+              "     waiting:\n"
+              '       git config --global user.name "Your Name"\n'
+              '       git config --global user.email "you@example.com"\n'
+              f'       git -C "{root}" commit -m "flo: catch up"', file=sys.stderr)
+    else:
+        print(f"     git said:\n{stderr.strip()}", file=sys.stderr)

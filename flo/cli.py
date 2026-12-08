@@ -74,7 +74,7 @@ Two keys are machine-local, kept in config.local.toml, which is gitignored and n
                   all of them, in order.
   write           the one root this machine records into. Always readable, whether listed or not.
 They have to be local, because which data repo a machine records into is a property of the machine:
-a work machine writes to flo-work and a personal one to flo-personal.
+each machine records into its own, and can search another machine's archive by cloning it.
 
 One key is read-only:
   home            where this code clone is (wherever it was cloned)
@@ -88,8 +88,9 @@ examples:
   flo config                      (show current values and where each comes from)
   flo config summary_model haiku
   flo config home                 (the code clone's path)
-  flo config read ~/Documents/flo-personal:~/Documents/flo-work
-  flo config write ~/Documents/flo-personal
+  flo config write ~/Documents/flo-work
+  flo config read ~/Documents/flo-work:~/Documents/flo-laptop   (also search a clone of another
+                                                                 machine's archive)
   flo config model ""             (back to the default)""",
     "sync": """\
 usage: flo sync [--daily | --backfill] [--quiet]
@@ -260,13 +261,6 @@ COMMANDS = {"brief": cmd_brief, "sync": cmd_sync, "config": cmd_config, "redact"
 RETIRED = {
     "migrate": ("removed once every archive was converted. To convert an old one, use the version "
                 "before it went: git checkout \"$(git log -1 --format=%h -- flo/migrate.py)^\""),
-    "new": "folders are minted from the session itself; there is nothing to create by hand",
-    "thread": "threads are gone: one session is one folder, and `flo brief <term>` searches them",
-    "related": "threads are gone: `flo brief <term>` finds every session that mentions it",
-    "clip": "gone, unused: every assets/ folder in the archive was empty",
-    "ask": 'gone: flo records agent sessions, it no longer runs them',
-    "do": 'gone: flo records agent sessions, it no longer runs them',
-    "execute": 'gone: flo records agent sessions, it no longer runs them',
 }
 
 

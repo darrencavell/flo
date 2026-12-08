@@ -19,9 +19,8 @@ flo redact --check [<PATH>]     report credentials in the archive, changing noth
 ## One session, one folder
 
 `workflows/<YYYYMMDD>-<HHMMSS>-<slug>-<sid8>/session.md`. The date sorts it, the slug comes from the
-session's own title, the id makes it unique. **Nothing groups folders and nothing is routed** —
-there is no thread, no inbox, and no ticket-id rule. A ticket id is a detail inside a transcript,
-not a way to organise one.
+session's own title, the id makes it unique. **Nothing groups folders and nothing is routed:** a
+ticket id is a detail inside a transcript, found by searching, not a way to organise one.
 
 `workflows/INDEX.md` is one line per session — date, folder, title, summary — regenerated from the
 folders on every sync.

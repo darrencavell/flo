@@ -24,7 +24,7 @@ relevant. Each holds a `session.md` whose `## Turns` table lists line ranges —
 `sed -n '<first>,<last>p' <the file>`.
 
 **Never read `session.md` or `INDEX.md` in full.** A transcript runs to hundreds of thousands of
-tokens, and the index is ~15k. Search the index, then read one turn.
+tokens, and the index grows with every session. Search the index, then read one turn.
 
 If a brief finds nothing, that is a complete answer: nothing about it was recorded. Carry on — this
 session becomes the first, and flo records it when it ends.

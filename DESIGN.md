@@ -11,7 +11,7 @@ kept up to date.
 ## The rule everything follows
 
 **No new habit.** The first version asked you to `cd` into a ticket folder, start the agent there,
-and pick `ask` or `do`. Over the 45 days before that was redesigned, 194 of about 220 sessions
+and pick a mode for the session. Over the 45 days before that was redesigned, 194 of about 220 sessions
 started in `~`, none in a ticket folder, so capture never saw real work. Anything that depends on
 you remembering a step does not happen. So capture is passive and automatic, and the only command
 you type is the one that reads it back.
@@ -22,8 +22,8 @@ The flo clone is the code, wherever it was cloned (`flo config home`). `workflow
 
 ```toml
 # config.local.toml — gitignored, machine-local
-read  = ["~/Documents/flo-personal", "~/Documents/flo-work"]
-write = "~/Documents/flo-personal"
+read  = ["~/Documents/flo-work", "~/Documents/flo-laptop"]   # flo-laptop: another machine's, cloned
+write = "~/Documents/flo-work"
 ```
 
 `read` is ordered and every lookup spans all of it. `write` is **exactly one path** — two would
@@ -32,8 +32,8 @@ listed. The older `data = "a:b"` key still works and means read all, write the f
 stays in the code repo: flo's original single-repo shape, and still what a fresh install does.
 
 These are the one setting that is not committed, because which data repo a machine records into is a
-property of the machine: a work machine writes to flo-work and a personal one to flo-personal, so a
-committed value would fight between them.
+property of the machine: each machine writes to its own, so a committed value would fight between
+them.
 
 **Why split.** The archive is private raw transcripts, and work and personal material do not belong
 in one remote. But the forcing reason was a bug: `.flo/` is gitignored, so `sync-state.json` is
@@ -196,11 +196,6 @@ Only the transcript section changed shape, so every parser of these files (`exis
 `recorded_session()`, the index digest) reads old and new files alike. That
 matters because most sessions cannot be re-rendered: their source transcript is gone.
 
-There is no `context.md`. It used to be each chat's front page, carrying `ask`, `do` and `note`
-entries plus a rolling state-of-play block — but 412 of 496 entries in the archive were `session`
-entries wrapping a pointer to a transcript, and the other 84 came from a command that is gone. One
-session to a folder leaves nothing for a front page to add.
-
 ## Agents
 
 Everything that knows one agent lives in one module under `flo/agents/`:
@@ -319,12 +314,6 @@ when it finds something.
 | `flo sync` | the engine: 296 of the archive's commits |
 | `flo config` | sets `read`, `write` and the models |
 | `flo redact --check` | audits without rewriting |
-
-What was removed, and what the archive said about it: `flo new` (2 invocations, both October),
-`flo thread` (9), `flo related` (1), `flo clip` (0 — all 62 `assets/` folders were empty), and
-`flo "<anything>"`, which drove an agent and wrote a change log (every one of its 55 logs is from
-August or September), and took `runner.py` with it. `flo migrate`, the one-time conversion to
-this layout, went once every archive had been through it.
 
 **There is no `SessionStart` hook.** `flo brief --hook` injected a brief only when the cwd sat
 inside a chat folder or the branch carried a ticket id — at most 11 of 433 sessions, and in a flat

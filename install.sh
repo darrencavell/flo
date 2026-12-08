@@ -214,6 +214,13 @@ done <<EOF
 $("$FLO" config read | tr ':' '\n')
 EOF
 echo "  write   $WRITE_ROOT"
+# flo commits every session it records. Without a git name and email the commit is refused (the
+# session is still saved, and flo says so), so say it here, once, rather than in every hook.
+if ! git -C "$WRITE_ROOT" config user.name >/dev/null || ! git -C "$WRITE_ROOT" config user.email >/dev/null; then
+  echo "warn  git has no name or email, so flo can save sessions but not commit them. Set them once:"
+  echo "        git config --global user.name \"Your Name\""
+  echo "        git config --global user.email \"you@example.com\""
+fi
 [ "$missing" -eq 0 ] || echo "  fix with: flo config read <path>[:<path>] / flo config write <path>"
 
 echo

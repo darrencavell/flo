@@ -1,9 +1,14 @@
 """Capture and summaries: what sync records, skips, and summarises."""
+import contextlib
+import io
 import json
+import os
 import re
 import unittest
+from unittest import mock
 
-from helpers import (make_repo, git, transcript_line, command_prompt, AgentRoots, mocked_model, mocked_clock)  # noqa: E402
+from helpers import (AgentRoots, command_prompt, git, make_repo, mocked_clock,  # noqa: E402
+                     mocked_model, transcript_line)
 from flo import agents, record, render, summary, sync  # noqa: E402
 from flo.agents import claude, codex, cursor  # noqa: E402
 
@@ -29,6 +34,24 @@ class Sync(AgentRoots):
         self.assertNotIn("system-reminder", text)
         self.assertIn("workflows/20261018-100001-why-does-the-export-post-aaaaaaaa/session.md",
                       git(self.repo, "show", "--name-only", "--format=", "HEAD"))
+
+    def test_no_git_identity_saves_the_session_and_explains_instead_of_crashing(self):
+        """A fresh machine with no user.name: the Stop hook must not end in a traceback."""
+        git(self.repo, "config", "--unset", "user.name")
+        git(self.repo, "config", "--unset", "user.email")
+        git(self.repo, "config", "user.useConfigOnly", "true")   # never guess one from the host
+        self.write_session("cccccccc-1111", [
+            transcript_line("user", "2026-10-18T03:00:00Z", "a question")])
+        clean = {k: v for k, v in os.environ.items()
+                 if not k.startswith(("GIT_AUTHOR", "GIT_COMMITTER")) and k != "EMAIL"}
+        clean.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, clean, clear=True), contextlib.redirect_stderr(err):
+            self.assertEqual(sync.sync(quiet=True), 1)
+        self.assertTrue(self.only_session().is_file(), "the session is on disk")
+        self.assertIn("git has no name or email", err.getvalue())
+        self.assertIn("git config --global user.name", err.getvalue())
+        self.assertIn("init", git(self.repo, "log", "--format=%s", "-1"), "and nothing committed")
 
     def test_nothing_is_routed_so_nothing_needs_an_inbox(self):
         """The old design had three routing rules and a fallback folder for when all three missed.
